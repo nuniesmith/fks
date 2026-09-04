@@ -1,6 +1,6 @@
-# fks-kotlin — TODO
+# fks-mobile — TODO
 
-> **Repo:** `github.com/nuniesmith/fks-kotlin`
+> **Repo:** `github.com/nuniesmith/fks-mobile`
 > **Last synced from master todo:** 2026-04-03
 
 ---

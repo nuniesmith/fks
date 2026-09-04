@@ -1,4 +1,4 @@
-# fks-kotlin
+# fks-mobile
 
 **Kotlin Multiplatform cross-platform client apps — source code only.**
 

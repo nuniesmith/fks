@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
  * Wire-contract smoke test for the janus read reconcile.
  *
  * Deserializes REAL janus response bodies (captured 2026-07-01 from a running janus in paper mode,
- * forward module started) into the fks-kotlin read DTOs and asserts the fields populate with the
+ * forward module started) into the fks-mobile read DTOs and asserts the fields populate with the
  * real values — proving the snake_case `@SerialName` mapping is correct and nothing silently
  * defaults. Assertions deliberately use values that differ from the Kotlin defaults (uptime 3042,
  * total_value 100000, active_modules 5, …) so a missing/wrong `@SerialName` would fail, not pass.

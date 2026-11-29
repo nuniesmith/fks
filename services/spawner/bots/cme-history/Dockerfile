@@ -18,9 +18,9 @@ RUN useradd -u 1000 -m -s /usr/sbin/nologin cme \
     && mkdir -p /data && chown cme:cme /data
 
 WORKDIR /app
-COPY bots/cme-history/requirements.txt ./
+COPY services/spawner/bots/cme-history/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY bots/cme-history/cme_history ./cme_history
+COPY services/spawner/bots/cme-history/cme_history ./cme_history
 
 ENV PYTHONUNBUFFERED=1 \
     DATA_DIR=/data

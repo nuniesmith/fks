@@ -5,7 +5,8 @@
 # Secrets come from the environment (.env via docker compose), never baked in.
 #
 # The service-level compose file lives in the nuniesmith/oryx repo, which
-# builds this Dockerfile straight from this repo's git URL.
+# builds this Dockerfile from the monorepo root (build context = repo root),
+# so the bot's path deps on the in-tree crates resolve.
 
 # ---------- build stage ----------
 FROM rust:1.96-bookworm AS builder
@@ -13,17 +14,23 @@ FROM rust:1.96-bookworm AS builder
 WORKDIR /src
 
 # Copy manifests first so dependency compilation is cached in its own layer.
-COPY bot/Cargo.toml bot/Cargo.lock ./bot/
+# The bot's path deps (crates/exchange-apiws, crates/indicators-ta,
+# crates/rustrade) live in-tree now, so copy them too, preserving the
+# relative layout the bot's Cargo.toml expects.
+COPY bots/crypto/bot/Cargo.toml bots/crypto/bot/Cargo.lock ./bots/crypto/bot/
+COPY crates/exchange-apiws ./crates/exchange-apiws
+COPY crates/indicators-ta ./crates/indicators-ta
+COPY crates/rustrade ./crates/rustrade
 
 # Warm the dependency cache with the real sources (stub main to avoid
 # compiling the full binary twice).
-RUN mkdir -p bot/src \
-    && printf 'fn main() {}\n' > bot/src/main.rs \
-    && cd bot && cargo build --release 2>/dev/null; true
+RUN mkdir -p bots/crypto/bot/src \
+    && printf 'fn main() {}\n' > bots/crypto/bot/src/main.rs \
+    && cd bots/crypto/bot && cargo build --release 2>/dev/null; true
 
 # Now the real source — touch to force cargo to rebuild the binary itself.
-COPY bot ./bot
-RUN cd bot && touch src/main.rs && cargo build --release
+COPY bots/crypto/bot ./bots/crypto/bot
+RUN cd bots/crypto/bot && touch src/main.rs && cargo build --release
 
 # ---------- runtime stage ----------
 FROM debian:bookworm-slim
@@ -36,7 +43,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /src/bot/target/release/crypto-bot /usr/local/bin/crypto-bot
+COPY --from=builder /src/bots/crypto/bot/target/release/crypto-bot /usr/local/bin/crypto-bot
 
 WORKDIR /app
 RUN mkdir -p /app/data/paper

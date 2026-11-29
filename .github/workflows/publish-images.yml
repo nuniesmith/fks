@@ -35,14 +35,11 @@ jobs:
             args: |
               SERVICE_NAME=janus
               RUST_VERSION=1.94.1
-              REPO_URL=https://github.com/nuniesmith/janus
-              REPO_REF=main
+              MANIFEST_PATH=services/janus/Cargo.toml
           - service: webui
             dockerfile: infrastructure/docker/base/nodejs/Dockerfile
             args: |
-              APP_SRC=src/web
-              REPO_URL=https://github.com/nuniesmith/fks-web
-              REPO_REF=main
+              APP_SRC=web
           - service: docs
             dockerfile: infrastructure/docker/services/docs/Dockerfile
           - service: nginx
@@ -72,8 +69,15 @@ jobs:
             dockerfile: infrastructure/docker/services/spawner/Dockerfile
             args: |
               SERVICE_PORT=8090
-              REPO_URL=https://github.com/nuniesmith/fks-spawner
-              REPO_REF=main
+          # The live Kraken regime bot (bots/crypto). Its image is published
+          # under two names: :crypto (standalone) and :fks-bot-crypto (the
+          # spawner allowlist admits only fks-bot-*). Built from the monorepo
+          # root so the bot's path deps on the in-tree crates resolve.
+          - service: crypto-bot
+            dockerfile: bots/crypto/Dockerfile
+            images: |
+              ghcr.io/nuniesmith/crypto
+              ghcr.io/nuniesmith/fks-bot-crypto
           - service: botsync
             dockerfile: ./botsync/Dockerfile
           - service: janus-bridge
@@ -96,7 +100,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/nuniesmith/fks-${{ matrix.service }}
+          images: ${{ matrix.images || format('ghcr.io/nuniesmith/fks-{0}', matrix.service) }}
           tags: |
             type=raw,value=latest
             type=sha,prefix=sha-,format=short

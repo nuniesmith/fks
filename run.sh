@@ -282,7 +282,10 @@ get_tailscale_ip() {
 # ---------------------------------------------------------------------------
 # Build pins — clone-layer cache busting for git-clone-built images
 # ---------------------------------------------------------------------------
-# janus/webui build by cloning a MOVING ref (main). Docker's layer cache can't
+# janus/webui used to build by cloning a MOVING ref (main) from their
+# standalone repos. They live in-tree now (services/janus, web/), so the
+# builds use the local context by default; JANUS_REPO / WEB_REPO are kept
+# as escape hatches to clone an external ref instead. Docker's layer cache can't
 # see the remote move, so an unpinned rebuild may silently reuse a stale clone
 # and ship old code while reporting success (bit us on oryx 2026-07-06: a
 # "rebuild" redeployed a 10-hour-old janus). Resolving the remote head sha
@@ -290,9 +293,9 @@ get_tailscale_ip() {
 # clone layer exactly when the remote moves. Best-effort: if ls-remote fails
 # the pin stays empty and the build behaves as before (cached — warned).
 resolve_build_pins() {
-    local janus_repo="${JANUS_REPO:-https://github.com/nuniesmith/janus}"
+    local janus_repo="${JANUS_REPO:-}"
     local janus_ref="${JANUS_REF:-main}"
-    local web_repo="${WEB_REPO:-https://github.com/nuniesmith/fks-web}"
+    local web_repo="${WEB_REPO:-}"
     local web_ref="${WEB_REF:-main}"
     local spawner_repo="${SPAWNER_REPO:-}"
     local spawner_ref="${SPAWNER_REF:-main}"

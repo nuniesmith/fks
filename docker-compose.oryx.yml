@@ -257,9 +257,7 @@ services:
       args:
         SERVICE_NAME: janus
         RUST_VERSION: 1.94.1
-        REPO_URL: ${JANUS_REPO:-https://github.com/nuniesmith/janus}
-        REPO_REF: ${JANUS_REF:-main}
-        REPO_COMMIT: ${JANUS_COMMIT:-}
+        MANIFEST_PATH: services/janus/Cargo.toml
     image: ghcr.io/nuniesmith/fks-janus:latest
     container_name: fks_janus
     user: 1000:1000
@@ -397,10 +395,7 @@ services:
       context: .
       dockerfile: infrastructure/docker/base/nodejs/Dockerfile
       args:
-        APP_SRC: src/web
-        REPO_URL: ${WEB_REPO:-https://github.com/nuniesmith/fks-web}
-        REPO_REF: ${WEB_REF:-main}
-        REPO_COMMIT: ${WEB_COMMIT:-}
+        APP_SRC: web
     container_name: fks_webui
     restart: unless-stopped
     security_opt:

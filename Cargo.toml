@@ -1,21 +1,26 @@
 # ============================================================================
-# FKS Root Workspace
+# FKS Monorepo — Root Workspace
 # ============================================================================
-# Slim virtual workspace. The reusable Rust pieces now live in their own
-# repos and are consumed from crates.io (see docs/architecture/REPO_TOPOLOGY.md):
+# One repo, full history (subtree merges, 2026-11-29). Every component lives
+# in-tree and is consumed by path, never from crates.io:
 #
-#   - rustrade  → crates.io `rustrade-framework`   (trading framework)
-#   - janus     → github.com/nuniesmith/janus      (trading brain; Docker image)
-#   - indicators-ta / exchange-apiws → crates.io   (TA math / exchange REST-WS)
+#   - crates/exchange-apiws    — exchange REST/WS clients
+#   - crates/indicators-ta     — TA math + regime detection
+#   - crates/rustrade          — trading framework (nested workspace)
+#   - crates/rithmic-connector — read-only R|Protocol market data
+#   - services/janus           — trading brain (nested workspace)
+#   - services/spawner         — bot-container lifecycle (nested workspace)
+#   - bots/crypto              — live Kraken regime bot
+#   - web/                     — SvelteKit admin UI
+#   - mobile/                  — Kotlin Multiplatform app
+#   - mcp/                     — Python MCP server
 #
-# What still builds in-tree:
-#
-#   - src/proto            — fks-proto (centralised protobuf definitions)
-#   - crates/spawner       — bot-container lifecycle service
-#   - bots/fks-bot-example — standalone reference bot; consumes the published
-#                            rustrade-framework from crates.io (own [workspace])
-#
-# See `SPLIT_PLAN.md` for the remaining moves.
+# The root workspace holds only src/proto + the two standalone crates
+# (exchange-apiws, indicators-ta); the nested workspaces are excluded and
+# build from their own manifests. fks-state / fks-governance / fks-tapes
+# stay separate private repos. (SPLIT_PLAN.md and
+# docs/architecture/REPO_TOPOLOGY.md describe the old split; kept for
+# history, superseded by this layout.)
 # ============================================================================
 
 [workspace]

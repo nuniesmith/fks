@@ -17,6 +17,9 @@
 #                      Set to debian:trixie-slim for glibc 2.41+ (e.g. ort-sys/ONNX Runtime)
 #   RUNTIME_BASE       Debian-based runtime image              (default: debian:bookworm-slim)
 #   SERVICE_NAME       Binary name to build and run            (default: app)
+#   MANIFEST_PATH      Workspace manifest to build               (default: Cargo.toml)
+#                      e.g. "services/janus/Cargo.toml" for a nested workspace
+#                      inside a monorepo (path deps resolve from the repo root)
 #   BINARY_NAME        Installed binary filename (if diff.)    (default: SERVICE_NAME)
 #   SERVICE_PORT       HTTP port the service exposes           (default: 8080)
 #   APP_USER           Non-root user name in the runtime image (default: appuser)
@@ -163,6 +166,7 @@ ARG EXTRUSTCODE_BINARIES=""
 ARG SQLX_OFFLINE=""
 ARG MIGRATIONS_SRC=""
 ARG MIGRATIONS_DEST=""
+ARG MANIFEST_PATH=Cargo.toml
 # Source acquisition: clone from git (CI/prod) or bind-mount copy (dev).
 #   REPO_URL="" + REPO_REF=main → use local build context (default)
 #   REPO_URL set               → git clone --depth=1 --branch REPO_REF REPO_URL
@@ -205,15 +209,16 @@ RUN if [ -n "${MIGRATIONS_SRC}" ] && [ -n "${MIGRATIONS_DEST}" ]; then \
         cp -r "${MIGRATIONS_SRC}/." "${MIGRATIONS_DEST}/"; \
     fi
 
-# Build primary binary
-RUN cargo build --release --bin ${BINARY_NAME} && \
+# Build primary binary (MANIFEST_PATH lets a nested workspace inside a
+# monorepo build from the repo-root context, so its path deps resolve).
+RUN cargo build --release --manifest-path ${MANIFEST_PATH} --bin ${BINARY_NAME} && \
     strip /build/target/release/${BINARY_NAME}
 
 # Build any extra binaries (no-op when EXTRUSTCODE_BINARIES is empty)
 RUN set -e; \
     for bin in ${EXTRUSTCODE_BINARIES}; do \
         echo "==> Building extra binary: $bin"; \
-        cargo build --release --bin $bin && strip /build/target/release/$bin; \
+        cargo build --release --manifest-path ${MANIFEST_PATH} --bin $bin && strip /build/target/release/$bin; \
     done
 
 # ==============================================================================

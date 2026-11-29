@@ -376,10 +376,8 @@ pub fn migrate(state: &mut State, today: &str) -> Vec<String> {
 /// moved. That benchmark is what the signals have to beat, so a dead one
 /// makes the entire comparison unreadable.
 pub fn repair_open_position(book: &mut Book) -> Option<String> {
-    let (entry, was_qty, was_fee) = match &book.position {
-        Some(p) => (p.entry, p.qty, p.entry_fee),
-        None => return None,
-    };
+    let p = book.position.as_ref()?;
+    let (entry, was_qty, was_fee) = (p.entry, p.qty, p.entry_fee);
     if !(entry.is_finite() && entry > 0.0) {
         return None;
     }

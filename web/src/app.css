@@ -1,0 +1,119 @@
+@import './styles/tokens.css';
+
+/* ── Utility classes ───────────────────────────────────── */
+.mono { font-family: inherit; }
+.dim { color: var(--t3); }
+.muted { color: var(--t2); }
+.accent { color: var(--accent); }
+.green { color: var(--green); }
+.red { color: var(--red); }
+.amber { color: var(--amber); }
+.cyan { color: var(--cyan); }
+.upper { text-transform: uppercase; letter-spacing: 0.06em; }
+
+/* ── Page scroll archetypes ────────────────────────────────
+   The shell (+layout.svelte .workspace) hands every route an exact-height
+   clipping box with NO scroll of its own. Every route root must therefore
+   declare exactly ONE scroll story, using one of these two classes.
+
+   .page-scroll  — document pages (cockpit, futures, exchanges, treasury,
+                   edges, settings-style): the PAGE scrolls; panels are rigid
+                   and grow with their content.
+   .page-fixed   — terminal-split pages (charts, trading, journal, workspace):
+                   exact-height panes; put ONE `fill` Panel per pane and let
+                   its body own the inner scroll. Do NOT add a page scrollbar
+                   under a chart.
+   See CLAUDE.md → "Add a new route". */
+.page-scroll {
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  /* A CONTROL MUST NEVER COME TO REST HALF-CLIPPED AT THE BOTTOM EDGE.
+   *
+   * `.workspace` hands this pane an exact-height overflow:hidden box with the
+   * StatusBar painted directly below it. Without slack, a button can settle
+   * straddling that boundary: its visible top half is tappable, while a tap
+   * aimed at the clipped half lands on whatever is painted underneath — on
+   * /settings that is the logout control, one row below a channel's Delete.
+   *
+   * Surfaced when a new /settings panel pushed a channel's Delete onto that
+   * seam and the ConfirmButton hit-test e2e reported it reaching `logout-btn`.
+   *
+   * NOT covered by a test. That e2e now scrolls each control to centre before
+   * probing, which is why it no longer catches this — verified by reverting
+   * this rule and watching the suite stay green. This padding PREVENTS the
+   * condition rather than detecting it; treat it as load-bearing, not
+   * decorative, because nothing will fail if it is removed.
+   *
+   * 44px = one touch target, so the last control can always be scrolled
+   * entirely clear of the seam. */
+  padding-bottom: 44px;
+}
+.page-fixed {
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  min-height: 0;
+}
+.page-fixed > .pane-scroll {
+  overflow-y: auto;
+  min-width: 0;
+}
+/* Opt-in modifier for a .page-scroll page that wants a capped reading width
+   instead of stretching full-bleed on wide monitors (M-3; currently only
+   cockpit — the money-critical co-pilot reads better unstretched). Combine:
+   class="page-scroll page-scroll--capped". */
+.page-scroll--capped {
+  max-width: 1200px;
+}
+
+/* ── Keyboard focus ─────────────────────────────────────────
+   Repairs the ~31 `all: unset` buttons app-wide: `all: unset` strips
+   the UA focus ring, leaving keyboard focus invisible. One global
+   :focus-visible rule restores a visible ring everywhere without any
+   per-component styles (!important beats scoped `all: unset` on the ~30 reset buttons). Pointer clicks (`:focus` without `-visible`)
+   stay ring-free. */
+:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 1px !important;
+}
+
+/* ── Touch input zoom guard (PWA T3.4) ─────────────────────
+   iOS Safari zooms the whole page when a control whose font-size < 16px
+   gains focus. The terminal base is 12px (tokens.css), so every text
+   input/select/textarea would trip it on the installed app. One shared
+   rule scoped to coarse pointers lifts them to 16px on touch ONLY — desktop
+   (pointer: fine) keeps the compact 12px terminal sizing untouched. This
+   replaces per-form whack-a-mole (the treasury forms already inline 16px;
+   login / bots-spawn / settings inherit the 12px base and needed this). */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* ── Animations ────────────────────────────────────────── */
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

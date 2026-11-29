@@ -24,6 +24,7 @@ resolver = "3"
 members = [
     "src/proto",
     "crates/exchange-apiws",
+    "crates/indicators-ta",
 ]
 
 # ============================================================================

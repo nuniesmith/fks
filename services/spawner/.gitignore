@@ -1,0 +1,51 @@
+# ============================================================================
+# fks-spawner — .gitignore
+# ============================================================================
+
+# --- OS / editor cruft ---
+.DS_Store
+Thumbs.db
+desktop.ini
+*~
+*.swp
+*.swo
+.idea/
+.vscode/
+.claude/
+
+# --- Rust ---
+target/
+**/target/
+**/*.rs.bk
+*.pdb
+# sqlx offline query cache — spawner uses runtime (string) queries only.
+.sqlx/
+# NOTE: Cargo.lock is intentionally NOT ignored — these are binary crates.
+
+# --- Environment & secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Bot configs: only the *.example.toml templates are tracked ---
+# The operator's tuned spot config (mirrors the fks repo's .gitignore). The
+# Docker build globs it in when it sits next to the example; it must never be
+# committed.
+bots/spot-portfolio/spot-portfolio.toml
+
+# ...and its timestamped backups. The base file above is ignored because it is
+# LIVE-MONEY operational config (allocations, live_venues, deposit triggers)
+# that belongs on the host, not in a public repo — but a `*.bak.<stamp>` copy
+# of it carries exactly the same contents and was NOT covered by that line, so
+# it sat untracked in `git status` inviting a routine `git add -A`.
+bots/spot-portfolio/spot-portfolio.toml.bak.*
+
+# --- Logs / journals ---
+*.log
+*.jsonl
+
+# --- Archives ---
+*.zip
+*.tar.gz
+__pycache__/
+*.pyc

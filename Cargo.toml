@@ -21,6 +21,10 @@
 [workspace]
 resolver = "3"
 
+exclude = [
+    "crates/rustrade",
+]
+
 members = [
     "src/proto",
     "crates/exchange-apiws",

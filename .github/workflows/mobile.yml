@@ -1,0 +1,69 @@
+# =============================================================================
+# Mobile CI — Kotlin Multiplatform app (mobile/)
+# =============================================================================
+# Ported from fks-mobile's ci.yml: builds the canonical Compose
+# Multiplatform app (:composeApp) for Android + desktop on every push/PR.
+# iOS targets need a macOS runner (future matrix job). The separate
+# :desktop and :android modules are stale duplicates that don't compile
+# (unresolved references) and tests live in a non-wired top-level tests/
+# dir — both tracked as follow-ups, so they're intentionally not built
+# here yet.
+#
+# Trigger: only when mobile/ changes (paths filter), PRs + pushes to main.
+# Concurrency: in-flight runs on the same ref are cancelled when a new
+# commit lands.
+# =============================================================================
+
+name: 📱 Mobile
+
+on:
+    pull_request:
+        paths:
+            - "mobile/**"
+            - ".github/workflows/mobile.yml"
+    push:
+        branches: [main]
+        paths:
+            - "mobile/**"
+            - ".github/workflows/mobile.yml"
+
+permissions:
+    contents: read
+
+concurrency:
+    group: mobile-${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    build:
+        name: Build canonical app (Android + Desktop)
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        defaults:
+            run:
+                working-directory: mobile
+        steps:
+            - name: 📥 Checkout
+              uses: actions/checkout@v4
+
+            - name: ☕ Set up JDK 21
+              uses: actions/setup-java@v4
+              with:
+                  distribution: temurin
+                  java-version: "21"
+
+            - name: 🤖 Set up Android SDK
+              uses: android-actions/setup-android@v3
+
+            - name: 🐘 Set up Gradle
+              uses: gradle/actions/setup-gradle@v4
+
+            # Configures every module — catches plugin/version/SDK problems fast.
+            - name: 🔍 Validate Gradle configuration
+              run: ./gradlew projects --stacktrace
+
+            - name: 📦 Build app — Android (debug APK)
+              run: ./gradlew :composeApp:assembleDebug --stacktrace
+
+            - name: 🖥️ Build app — Desktop (JVM jar)
+              run: ./gradlew :composeApp:desktopJar --stacktrace

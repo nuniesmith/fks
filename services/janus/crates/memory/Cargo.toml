@@ -1,0 +1,25 @@
+[package]
+name = "jflow-memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Short-to-long-term memory (Qdrant vector store + prioritized experience replay) for the JANUS trading engine."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "memory"
+
+[dependencies]
+common = { path = "../common", package = "jflow-common", version = "0.1.0" }
+qdrant-client = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+rand = "0.10.0"
+tokio = { workspace = true }
+tracing = { workspace = true }
+reqwest = { workspace = true }

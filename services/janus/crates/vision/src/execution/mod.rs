@@ -31,8 +31,9 @@
 //! // Execute slices
 //! while !executor.is_complete() {
 //!     if let Some(slice) = executor.next_slice() {
-//!         println!("Execute {} units", slice.quantity);
-//!         executor.mark_executed(slice.quantity, 100.5);
+//!         let qty = slice.quantity;
+//!         println!("Execute {} units", qty);
+//!         executor.mark_executed(qty, 100.5);
 //!     }
 //! }
 //!
@@ -62,8 +63,9 @@
 //!
 //! while !executor.is_complete() {
 //!     if let Some(slice) = executor.next_slice() {
+//!         let qty = slice.quantity;
 //!         let market_volume = 5000.0; // Observed market volume
-//!         executor.mark_executed(slice.quantity, 100.5, Some(market_volume));
+//!         executor.mark_executed(qty, 100.5, Some(market_volume));
 //!     }
 //! }
 //!

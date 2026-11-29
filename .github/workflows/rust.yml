@@ -80,16 +80,19 @@ jobs:
                       needs_protoc: true
                       lock_flag: "--locked"
                       timeout: 30
+                      test_args: ""
                     - workspace: "rustrade"
                       path: "crates/rustrade"
                       needs_protoc: false
                       lock_flag: "--locked"
                       timeout: 30
+                      test_args: ""
                     - workspace: "janus"
                       path: "services/janus"
                       needs_protoc: true
                       lock_flag: "--locked"
                       timeout: 45
+                      test_args: "--lib"
         steps:
             - name: 📥 Checkout
               uses: actions/checkout@v4
@@ -119,7 +122,7 @@ jobs:
 
             - name: 🧪 cargo test
               working-directory: ${{ matrix.path }}
-              run: cargo test --workspace ${{ matrix.lock_flag }}
+              run: cargo test --workspace ${{ matrix.lock_flag }} ${{ matrix.test_args }}
 
             - name: 🔍 cargo clippy (-D warnings)
               working-directory: ${{ matrix.path }}

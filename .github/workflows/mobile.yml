@@ -55,11 +55,13 @@ jobs:
             # setup-android@v3 with no inputs tries to install the legacy
             # 'tools' package, which no longer exists in the SDK repo, and
             # fails (sdkmanager exit 1). Pin the exact packages the app
-            # needs for compileSdk/targetSdk 35 instead.
+            # needs for compileSdk/targetSdk 35 instead. Do NOT pin
+            # cmdline-tools-version: the runner's preinstalled sdkmanager
+            # (20.0) is used, and pinning 16.0 makes the action download a
+            # zip Google does not publish (404).
             - name: 🤖 Set up Android SDK
               uses: android-actions/setup-android@v3
               with:
-                  cmdline-tools-version: "16.0"
                   packages: platform-tools platforms;android-35 build-tools;35.0.0
                   accept-android-sdk-licenses: true
 

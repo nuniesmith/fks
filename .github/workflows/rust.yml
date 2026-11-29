@@ -83,6 +83,10 @@ jobs:
                       path: "crates/rustrade"
                       needs_protoc: false
                       lock_flag: "--locked"
+                    - workspace: "janus"
+                      path: "services/janus"
+                      needs_protoc: true
+                      lock_flag: "--locked"
         steps:
             - name: 📥 Checkout
               uses: actions/checkout@v4
@@ -146,7 +150,7 @@ jobs:
               shell: bash
               run: |
                   set -e
-                  for ws in . crates/rustrade; do
+                  for ws in . crates/rustrade services/janus; do
                       printf "\n===> %s\n" "$ws"
                       # `--manifest-path` keeps fmt scoped to THIS workspace's
                       # members — without it, `--all` follows path deps into

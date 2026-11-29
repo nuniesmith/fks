@@ -1175,6 +1175,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
 name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3802,12 +3808,10 @@ dependencies = [
 
 [[package]]
 name = "exchange-apiws"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cce7a2fed4a25a8cda0d156daf91dd44f5834c5b99b9fee94d15660a9d8cbbc3"
+version = "0.12.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "futures-util",
  "hmac 0.13.0",
@@ -5496,9 +5500,7 @@ dependencies = [
 
 [[package]]
 name = "indicators-ta"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1a52250dc6258711742e238c3a29d7d8051318f16a18df6a9621225d64764bb"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "indexmap 2.13.0",

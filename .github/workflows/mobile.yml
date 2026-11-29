@@ -52,8 +52,16 @@ jobs:
                   distribution: temurin
                   java-version: "21"
 
+            # setup-android@v3 with no inputs tries to install the legacy
+            # 'tools' package, which no longer exists in the SDK repo, and
+            # fails (sdkmanager exit 1). Pin the exact packages the app
+            # needs for compileSdk/targetSdk 35 instead.
             - name: 🤖 Set up Android SDK
               uses: android-actions/setup-android@v3
+              with:
+                  cmdline-tools-version: "16.0"
+                  packages: platform-tools platforms;android-35 build-tools;35.0.0
+                  accept-android-sdk-licenses: true
 
             - name: 🐘 Set up Gradle
               uses: gradle/actions/setup-gradle@v4

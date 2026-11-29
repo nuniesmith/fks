@@ -162,6 +162,14 @@ jobs:
                       test_args: ""
                       clippy_args: "-- -D warnings"
                       check_no_default: false
+                    - workspace: "rithmic-connector"
+                      path: "crates/rithmic-connector"
+                      needs_protoc: false
+                      lock_flag: "--locked"
+                      timeout: 30
+                      test_args: ""
+                      clippy_args: "-- -D warnings"
+                      check_no_default: true
         steps:
             - name: 📥 Checkout
               uses: actions/checkout@v4
@@ -275,7 +283,7 @@ jobs:
               shell: bash
               run: |
                   set -e
-                  for ws in . crates/rustrade services/janus services/spawner/crates/spawner services/spawner/crates/crypto-bot-core services/spawner/bots/fks-bot-example services/spawner/bots/crypto-demo services/spawner/bots/rustrade-exchange-apiws services/spawner/bots/spot-portfolio bots/crypto/bot bots/crypto/tools/regime-replay; do
+                  for ws in . crates/rustrade services/janus services/spawner/crates/spawner services/spawner/crates/crypto-bot-core services/spawner/bots/fks-bot-example services/spawner/bots/crypto-demo services/spawner/bots/rustrade-exchange-apiws services/spawner/bots/spot-portfolio bots/crypto/bot bots/crypto/tools/regime-replay crates/rithmic-connector; do
                       printf "\n===> %s\n" "$ws"
                       # `--manifest-path` keeps fmt scoped to THIS workspace's
                       # members — without it, `--all` follows path deps into

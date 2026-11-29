@@ -24,6 +24,7 @@ resolver = "3"
 exclude = [
     "crates/rustrade",
     "services/janus",
+    "crates/rithmic-connector",
 ]
 
 members = [

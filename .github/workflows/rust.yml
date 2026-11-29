@@ -1,10 +1,9 @@
 # =============================================================================
 # Rust CI — per-workspace check / test / clippy / fmt
 # =============================================================================
-# fks keeps one Cargo workspace in-tree (src/proto). The bot factory
-# (spawner + crypto-bot-core + the bots) lives in the fks-spawner repo;
-# rithmic-connector lives in the private fks-state repo; the framework /
-# brain / TA / exchange crates live in their own repos (see SPLIT_PLAN.md).
+# fks keeps its Cargo workspaces in-tree: src/proto, crates/{exchange-apiws,
+# indicators-ta, rustrade}, services/{janus, spawner}; rithmic-connector
+# lives in the private fks-state repo for now (see SPLIT_PLAN.md).
 #
 # Trigger: PRs against main, plus pushes to main.
 # Concurrency: in-flight runs on the same ref are cancelled when a new
@@ -72,9 +71,9 @@ jobs:
                     #   false — library-shaped workspace without a committed lockfile;
                     #           --locked would fail because cargo has to generate
                     #           the lockfile from scratch.
-                    # The bot factory (spawner + crypto-bot-core + the bots) moved
-                    # to the fks-spawner repo; rithmic-connector to fks-state.
-                    # Only the proto workspace remains in-tree.
+                    # The bot factory lives in services/spawner as six
+                    # standalone workspaces (each with its own [workspace]
+                    # block + committed Cargo.lock); each gets a matrix row.
                     - workspace: "root · src/proto"
                       path: "."
                       needs_protoc: true
@@ -82,6 +81,7 @@ jobs:
                       timeout: 30
                       test_args: ""
                       clippy_args: "-- -D warnings"
+                      check_no_default: false
                     - workspace: "rustrade"
                       path: "crates/rustrade"
                       needs_protoc: false
@@ -89,6 +89,7 @@ jobs:
                       timeout: 30
                       test_args: ""
                       clippy_args: "-- -D warnings"
+                      check_no_default: false
                     - workspace: "janus"
                       path: "services/janus"
                       needs_protoc: true
@@ -96,6 +97,55 @@ jobs:
                       timeout: 45
                       test_args: "--lib"
                       clippy_args: ""
+                      check_no_default: false
+                    - workspace: "spawner"
+                      path: "services/spawner/crates/spawner"
+                      needs_protoc: false
+                      lock_flag: "--locked"
+                      timeout: 30
+                      test_args: ""
+                      clippy_args: "-- -D warnings"
+                      check_no_default: true
+                    - workspace: "crypto-bot-core"
+                      path: "services/spawner/crates/crypto-bot-core"
+                      needs_protoc: false
+                      lock_flag: "--locked"
+                      timeout: 30
+                      test_args: ""
+                      clippy_args: "-- -D warnings"
+                      check_no_default: false
+                    - workspace: "fks-bot-example"
+                      path: "services/spawner/bots/fks-bot-example"
+                      needs_protoc: false
+                      lock_flag: "--locked"
+                      timeout: 30
+                      test_args: ""
+                      clippy_args: "-- -D warnings"
+                      check_no_default: false
+                    - workspace: "crypto-demo"
+                      path: "services/spawner/bots/crypto-demo"
+                      needs_protoc: false
+                      lock_flag: "--locked"
+                      timeout: 30
+                      test_args: ""
+                      clippy_args: "-- -D warnings"
+                      check_no_default: false
+                    - workspace: "rustrade-exchange-apiws"
+                      path: "services/spawner/bots/rustrade-exchange-apiws"
+                      needs_protoc: false
+                      lock_flag: "--locked"
+                      timeout: 30
+                      test_args: ""
+                      clippy_args: "-- -D warnings"
+                      check_no_default: false
+                    - workspace: "spot-portfolio"
+                      path: "services/spawner/bots/spot-portfolio"
+                      needs_protoc: false
+                      lock_flag: "--locked"
+                      timeout: 30
+                      test_args: ""
+                      clippy_args: "-- -D warnings"
+                      check_no_default: false
         steps:
             - name: 📥 Checkout
               uses: actions/checkout@v4
@@ -123,18 +173,68 @@ jobs:
               working-directory: ${{ matrix.path }}
               run: cargo check --workspace --all-targets ${{ matrix.lock_flag }}
 
+            - name: 🧪 cargo check (--no-default-features)
+              if: ${{ matrix.check_no_default }}
+              working-directory: ${{ matrix.path }}
+              # The spawner service's stateless mode (no Postgres) is a
+              # supported build — keep it compiling.
+              run: cargo check --workspace --all-targets ${{ matrix.lock_flag }} --no-default-features
+
             - name: 🧪 cargo test
               working-directory: ${{ matrix.path }}
               run: cargo test --workspace ${{ matrix.lock_flag }} ${{ matrix.test_args }}
 
             - name: 🔍 cargo clippy (-D warnings)
               working-directory: ${{ matrix.path }}
-              # Blocking gate: every workspace in the matrix is clippy-clean under
-              # `-D warnings` (root·proto, fks-bot-example, crypto-demo,
-              # rustrade-exchange-apiws, spawner), so a newly-introduced lint now
-              # fails CI. The proto crate allows `doc_lazy_continuation` crate-wide
-              # for tonic-generated docs (see src/proto/src/lib.rs).
+              # Blocking gate: every workspace in the matrix with a
+              # clippy_args entry is clippy-clean under `-D warnings`, so a
+              # newly-introduced lint fails CI. Janus is the exception: its
+              # own CI runs clippy without -D warnings (pre-existing
+              # backlog), and the monorepo matches that gate. The proto
+              # crate allows `doc_lazy_continuation` crate-wide for
+              # tonic-generated docs (see src/proto/src/lib.rs).
               run: cargo clippy --workspace --all-targets ${{ matrix.lock_flag }} ${{ matrix.clippy_args }}
+
+    # -------------------------------------------------------------------------
+    # spawner DB integration — the real-SQL money-adjacent path.
+    #
+    # tests/db_integration.rs is `#[ignore]`d so the matrix's plain
+    # `cargo test` compiles but skips it. This job opts in with
+    # `-- --ignored`: it boots an ephemeral Postgres via the Docker CLI
+    # (GitHub-hosted ubuntu runners ship a working Docker daemon + socket
+    # for the runner user, so no `services:` block is needed — the test
+    # manages its own container's lifecycle and tears it down on Drop).
+    # If the daemon were ever absent the test would log a skip and pass,
+    # so this can never flake red on infra.
+    # -------------------------------------------------------------------------
+    db-integration:
+        name: spawner db-integration
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - name: 📥 Checkout
+              uses: actions/checkout@v4
+
+            - name: 🦀 Install Rust toolchain (stable)
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: 🗄️ Cargo cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: services/spawner/crates/spawner
+                  prefix-key: spawner-db-integration
+
+            - name: 🐘 Pre-pull the Postgres image
+              # The test boots `postgres:16`; pull it up front so the run
+              # itself isn't racing the registry inside its readiness window.
+              run: docker pull postgres:16
+
+            - name: 🧪 cargo test --test db_integration -- --ignored
+              working-directory: services/spawner/crates/spawner
+              # `db` is the default feature, so the store's SQL path is built in.
+              # `--ignored` forces the otherwise-skipped ephemeral-Postgres test
+              # to actually execute against a live database.
+              run: cargo test --test db_integration --locked -- --ignored --nocapture
 
     # -------------------------------------------------------------------------
     # cargo fmt — runs per workspace using --manifest-path so the formatter
@@ -159,7 +259,7 @@ jobs:
               shell: bash
               run: |
                   set -e
-                  for ws in . crates/rustrade services/janus; do
+                  for ws in . crates/rustrade services/janus services/spawner/crates/spawner services/spawner/crates/crypto-bot-core services/spawner/bots/fks-bot-example services/spawner/bots/crypto-demo services/spawner/bots/rustrade-exchange-apiws services/spawner/bots/spot-portfolio; do
                       printf "\n===> %s\n" "$ws"
                       # `--manifest-path` keeps fmt scoped to THIS workspace's
                       # members — without it, `--all` follows path deps into

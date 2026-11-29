@@ -76,18 +76,19 @@ ENV SQLX_OFFLINE=true \
     CARGO_TARGET_DIR=/build/target
 
 # The spawner is a self-contained crate with its own nested [workspace]
-# (crates/spawner/Cargo.toml) — it is NOT a member of the fks root
-# workspace (which only has src/proto). Building `--bin spawner` from /build
-# therefore fails with "no bin target named `spawner` in default-run packages".
-# Point cargo at the crate's own manifest; CARGO_TARGET_DIR pins the output to
-# the /build/target/release/spawner path the runtime stage copies from.
+# (services/spawner/crates/spawner/Cargo.toml) — it is NOT a member of the
+# fks root workspace (which only has src/proto). Building `--bin spawner`
+# from /build therefore fails with "no bin target named `spawner` in
+# default-run packages". Point cargo at the crate's own manifest;
+# CARGO_TARGET_DIR pins the output to the /build/target/release/spawner
+# path the runtime stage copies from.
 # export-secret-env (2026-08-24): the bridge that lets a NON-bot service (e.g.
 # rithmic-connector, a plain compose service with no spawner lifecycle) use a
 # credential entered via the webui's exchange_secrets store. Same image, same
 # trust boundary (SPAWNER_DATABASE_URL, SPAWNER_SECRETS_KEY) as the server
 # binary — see fks-spawner crates/spawner/src/bin/export_secret_env.rs for why
 # this has to run inside THIS container rather than as an HTTP route.
-RUN cargo build --release --manifest-path crates/spawner/Cargo.toml \
+RUN cargo build --release --manifest-path services/spawner/crates/spawner/Cargo.toml \
         --bin spawner --bin export-secret-env && \
     strip /build/target/release/spawner /build/target/release/export-secret-env
 

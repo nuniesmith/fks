@@ -17,9 +17,9 @@ RUN useradd -u 1000 -m -s /usr/sbin/nologin history \
     && mkdir -p /data && chown history:history /data
 
 WORKDIR /app
-COPY bots/history/requirements.txt ./
+COPY services/spawner/bots/history/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY bots/history/history ./history
+COPY services/spawner/bots/history/history ./history
 
 ENV PYTHONUNBUFFERED=1 \
     DATA_DIR=/data

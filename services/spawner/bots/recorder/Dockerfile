@@ -18,9 +18,9 @@ RUN useradd -u 1000 -m -s /usr/sbin/nologin recorder \
     && mkdir -p /data && chown recorder:recorder /data
 
 WORKDIR /app
-COPY bots/recorder/requirements.txt ./
+COPY services/spawner/bots/recorder/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY bots/recorder/recorder ./recorder
+COPY services/spawner/bots/recorder/recorder ./recorder
 
 ENV PYTHONUNBUFFERED=1 \
     DATA_DIR=/data

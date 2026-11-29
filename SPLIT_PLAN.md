@@ -1,5 +1,9 @@
 # FKS Split Plan
 
+> **Superseded 2026-11-29:** the split this plan executed was reversed by
+> the monorepo merge — all eleven repos now live in-tree in `nuniesmith/fks`
+> with full history. Kept for history; do not follow its sequencing.
+
 > Operational blueprint for cracking `fks` into multiple repos.
 >
 > **Last updated:** 2026-07-13 (Phases 2/4/5 reconciled: fks-spawner split

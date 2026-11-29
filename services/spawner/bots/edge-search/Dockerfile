@@ -17,9 +17,9 @@ RUN useradd -u 1000 -m -s /usr/sbin/nologin search \
     && mkdir -p /data /lake && chown search:search /data
 
 WORKDIR /app
-COPY bots/edge-search/requirements.txt ./
+COPY services/spawner/bots/edge-search/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY bots/edge-search/edge_search ./edge_search
+COPY services/spawner/bots/edge-search/edge_search ./edge_search
 
 # The git revision this image was built from: the forward runner records it
 # with every session it observes (fks 029, edge_forward_sessions.code_version),

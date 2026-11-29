@@ -337,12 +337,10 @@ services:
             args:
                 SERVICE_NAME: janus
                 RUST_VERSION: "1.94.1"
-                # Janus has no in-tree copy — always clone (override REF for a branch/tag).
-                REPO_URL: ${JANUS_REPO:-https://github.com/nuniesmith/janus}
-                REPO_REF: ${JANUS_REF:-main}
-                # Clone-layer cache bust — run.sh resolves the remote head sha
-                # per build; unset = legacy (cache may reuse a stale clone).
-                REPO_COMMIT: ${JANUS_COMMIT:-}
+                # Janus lives in-tree at services/janus; build from the local
+                # context. MANIFEST_PATH points cargo at the nested workspace
+                # (its path deps resolve from the repo root).
+                MANIFEST_PATH: services/janus/Cargo.toml
         image: nuniesmith/fks:janus
         container_name: fks_janus
         user: "1000:1000"
@@ -573,14 +571,9 @@ services:
             context: .
             dockerfile: infrastructure/docker/base/nodejs/Dockerfile
             args:
-                APP_SRC: src/web
-                # Default to cloning the standalone fks-web repo (same pattern as
-                # janus's JANUS_REPO). The in-tree src/web copy is only used when
-                # WEB_REPO is overridden to empty (dev convenience).
-                REPO_URL: ${WEB_REPO:-https://github.com/nuniesmith/fks-web}
-                REPO_REF: ${WEB_REF:-main}
-                # Clone-layer cache bust (see the janus service note).
-                REPO_COMMIT: ${WEB_COMMIT:-}
+                APP_SRC: web
+                # The SvelteKit app lives in-tree at web/; build from the
+                # local context.
         container_name: fks_webui
         restart: unless-stopped
         security_opt:
@@ -1621,10 +1614,11 @@ services:
     crypto-demo:
         profiles: ["demo"]
         build:
-            # Source + Dockerfile live in the fks-spawner repo (bot factory);
-            # building needs the sibling checkout at ../fks-spawner.
-            context: ../fks-spawner
-            dockerfile: bots/crypto-demo/Dockerfile
+            # Crypto-demo lives in-tree at services/spawner/bots/crypto-demo;
+            # build from the monorepo root so its path deps on the in-tree
+            # crates resolve.
+            context: .
+            dockerfile: services/spawner/bots/crypto-demo/Dockerfile
             args:
                 RUST_VERSION: "1.94.1"
         image: fks-bot-crypto-demo:latest

@@ -1,9 +1,10 @@
 # =============================================================================
 # Rust CI — per-workspace check / test / clippy / fmt
 # =============================================================================
-# fks keeps its Cargo workspaces in-tree: src/proto, crates/{exchange-apiws,
-# indicators-ta, rustrade}, services/{janus, spawner}; rithmic-connector
-# lives in the private fks-state repo for now (see SPLIT_PLAN.md).
+# fks is a monorepo: src/proto, crates/{exchange-apiws, indicators-ta,
+# rustrade, rithmic-connector}, services/{janus, spawner}, bots/crypto.
+# web/, mcp/ and mobile/ have their own path-filtered workflows and are
+# ignored here, as are the spawner's Python bots (their own workflows).
 #
 # Trigger: PRs against main, plus pushes to main.
 # Concurrency: in-flight runs on the same ref are cancelled when a new
@@ -26,6 +27,20 @@ on:
             - ".github/labeler.yml"
             - ".github/workflows/labeler.yml"
             - ".github/workflows/paper-trading-test.yml"
+            - "web/**"
+            - "mcp/**"
+            - "mobile/**"
+            - ".github/workflows/web.yml"
+            - ".github/workflows/mcp.yml"
+            - ".github/workflows/mobile.yml"
+            - ".github/workflows/spawner-recorder.yml"
+            - ".github/workflows/spawner-history.yml"
+            - ".github/workflows/spawner-cme-history.yml"
+            - ".github/workflows/spawner-edge-search.yml"
+            - "services/spawner/bots/recorder/**"
+            - "services/spawner/bots/history/**"
+            - "services/spawner/bots/cme-history/**"
+            - "services/spawner/bots/edge-search/**"
     push:
         branches: [main]
         # Same skip on push so a doc-only merge to main doesn't re-trigger

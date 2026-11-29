@@ -1,16 +1,16 @@
 # =============================================================================
 # crypto-demo — a working rustrade bot over crypto pairs (paper mode)
 #
-# Builds the standalone bot crate at `bots/crypto-demo/`, which consumes the
-# published rustrade-framework + indicators-ta + exchange-apiws from crates.io,
+# Builds the bot crate at `services/spawner/bots/crypto-demo/`, which consumes
+# the in-tree rustrade-framework + indicators-ta + exchange-apiws by path,
 # then ships a slim runtime image exposing :9091/metrics with the `fks_bot_*`
 # series — spawnable by the FKS spawner exactly like fks-bot-example.
 #
 # The image is tagged `fks-bot-crypto-demo` so it matches the spawner's
 # `ALLOWED_IMAGE_PREFIX` (default `fks-bot-`) and can be launched from `/bots`.
 #
-# Build (from repo root):
-#   docker build -f infrastructure/docker/services/crypto-demo/Dockerfile \
+# Build (from monorepo root):
+#   docker build -f services/spawner/bots/crypto-demo/Dockerfile \
 #                -t fks-bot-crypto-demo:latest .
 #
 # Run (paper, live KuCoin data):
@@ -47,13 +47,16 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
     chmod -R a+w ${RUSTUP_HOME} ${CARGO_HOME}
 
 WORKDIR /build
-# crypto-demo consumes the published crates from crates.io AND has a path
-# dependency on the sibling bots/rustrade-exchange-apiws crate (the live KuCoin
-# order path). Copy BOTH, preserving the sibling layout its Cargo.toml expects:
-#   rustrade-exchange-apiws = { path = "../rustrade-exchange-apiws" }
-# Build context is the repo root.
-COPY bots/crypto-demo/             ./crypto-demo/
-COPY bots/rustrade-exchange-apiws/ ./rustrade-exchange-apiws/
+# crypto-demo has a path dependency on the sibling
+# services/spawner/bots/rustrade-exchange-apiws crate (the live KuCoin order
+# path), plus path deps on the in-tree crates (rustrade-framework,
+# indicators-ta, exchange-apiws). Copy them all, preserving the relative
+# layout the manifests expect. Build context is the monorepo root.
+COPY services/spawner/bots/crypto-demo/             ./crypto-demo/
+COPY services/spawner/bots/rustrade-exchange-apiws/ ./rustrade-exchange-apiws/
+COPY crates/exchange-apiws ./crates/exchange-apiws
+COPY crates/indicators-ta ./crates/indicators-ta
+COPY crates/rustrade ./crates/rustrade
 
 WORKDIR /build/crypto-demo
 RUN cargo build --release --locked && \

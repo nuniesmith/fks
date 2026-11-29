@@ -227,9 +227,9 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_21_descriptors() {
+    fn catalog_has_22_descriptors() {
         let catalog = janus_indicators::descriptor::catalog();
-        assert_eq!(catalog.len(), 21, "catalog should expose 21 indicators");
+        assert_eq!(catalog.len(), 22, "catalog should expose 22 indicators");
         assert!(catalog.iter().any(|d| d.id == "rsi"));
     }
 

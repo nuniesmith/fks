@@ -1612,13 +1612,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn catalog_endpoint_returns_21_descriptors() {
+    async fn catalog_endpoint_returns_22_descriptors() {
         let router = test_router(test_state().await);
         let (status, body) = get_json(&router, "/api/indicators/catalog").await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["count"], 21);
+        assert_eq!(body["count"], 22);
         let indicators = body["indicators"].as_array().expect("indicators array");
-        assert_eq!(indicators.len(), 21);
+        assert_eq!(indicators.len(), 22);
         // Descriptor field names are emitted verbatim; enums as PascalCase.
         let rsi = indicators
             .iter()

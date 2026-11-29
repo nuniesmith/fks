@@ -1,0 +1,25 @@
+[package]
+name = "jflow-strategies"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Trading strategy implementations for the JANUS trading engine."
+
+[dependencies]
+janus-indicators = { workspace = true }
+janus-models = { path = "../models", package = "jflow-models", version = "0.1.0" }
+janus-regime = { path = "../regime", package = "jflow-regime", version = "0.1.0" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
+
+[lib]
+name = "janus_strategies"
+path = "src/lib.rs"

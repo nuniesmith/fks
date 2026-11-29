@@ -1,0 +1,49 @@
+[package]
+name = "janus"
+version.workspace = true
+edition.workspace = true
+# Deployed as a Docker image, not a library — and the bare `janus` name is taken
+# on crates.io (uw-labs). Never publish this crate.
+publish = false
+
+[[bin]]
+name = "janus"
+path = "src/main.rs"
+
+[dependencies]
+# Internal dependencies
+janus-core.workspace = true
+janus-api.workspace = true
+
+# Service modules
+janus-forward = { path = "../../services/forward" }
+janus-backward = { path = "../../services/backward" }
+janus-cns-service = { path = "../../services/cns" }
+janus-data = { path = "../../services/data" }
+
+# Async runtime
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+
+# TLS — install ring as the rustls process-default CryptoProvider (see main.rs).
+# default-features=false avoids pulling aws-lc-rs; ring matches reqwest/sqlx.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+
+# Logging
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+
+# Error handling
+anyhow.workspace = true
+
+# Configuration
+dotenvy.workspace = true
+
+# Utilities
+chrono.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

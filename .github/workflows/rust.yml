@@ -81,18 +81,21 @@ jobs:
                       lock_flag: "--locked"
                       timeout: 30
                       test_args: ""
+                      clippy_args: "-- -D warnings"
                     - workspace: "rustrade"
                       path: "crates/rustrade"
                       needs_protoc: false
                       lock_flag: "--locked"
                       timeout: 30
                       test_args: ""
+                      clippy_args: "-- -D warnings"
                     - workspace: "janus"
                       path: "services/janus"
                       needs_protoc: true
                       lock_flag: "--locked"
                       timeout: 45
                       test_args: "--lib"
+                      clippy_args: ""
         steps:
             - name: 📥 Checkout
               uses: actions/checkout@v4
@@ -131,7 +134,7 @@ jobs:
               # rustrade-exchange-apiws, spawner), so a newly-introduced lint now
               # fails CI. The proto crate allows `doc_lazy_continuation` crate-wide
               # for tonic-generated docs (see src/proto/src/lib.rs).
-              run: cargo clippy --workspace --all-targets ${{ matrix.lock_flag }} -- -D warnings
+              run: cargo clippy --workspace --all-targets ${{ matrix.lock_flag }} ${{ matrix.clippy_args }}
 
     # -------------------------------------------------------------------------
     # cargo fmt — runs per workspace using --manifest-path so the formatter

@@ -498,12 +498,12 @@ async fn reset_setup(
 ##
 
 users:
-    # Default placeholder - will be replaced by setup wizard
-    # Default password: ChangeMe123! (DO NOT USE IN PRODUCTION)
+    # Default placeholder - will be replaced by setup wizard.
+    # The password hash below is a random digest: no known password matches it.
     admin:
         disabled: true
         displayname: "Placeholder Admin"
-        password: "$argon2id$v=19$m=65536,t=3,p=4$a/m4b4gP2WqgrDutHRSCBA$q5KpsHI7AfrDNcykEhEFpKCDVMjX8/PuPVmVRi4xBKY"
+        password: "$argon2id$v=19$m=65536,t=3,p=4$VkoNb80+1Tb1ZZVc6S7hsg$WucsKOU4IMZ8XyvSqtwA2TSf2SJgThUTZlro7+U8Q78"
         email: admin@example.com
         groups:
             - admins

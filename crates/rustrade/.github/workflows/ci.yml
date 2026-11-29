@@ -1,0 +1,162 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  fmt:
+    name: cargo fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.94.1
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: cargo clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.94.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  test:
+    name: cargo test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests (captured)
+        shell: bash
+        run: |
+          set -o pipefail
+          # --nocapture so any panic output reaches the log even when the
+          # test framework would normally swallow stdout/stderr of passing
+          # peers around it.
+          cargo test --workspace --all-features -- --nocapture 2>&1 | tee test-output.txt
+      - name: Upload test output on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-output-${{ matrix.os }}
+          path: test-output.txt
+          retention-days: 14
+
+  test_stable:
+    name: cargo test (ubuntu-latest, stable)
+    runs-on: ubuntu-latest
+    # Confirms the workspace still builds and tests on whatever Rust
+    # `stable` resolves to today — catches future-incompatibility
+    # warnings, new clippy lints, and stdlib deprecations before users
+    # on stable hit them. Single OS to keep CI cost down; the macOS
+    # matrix already covers platform-portability against MSRV.
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: stable
+      - run: cargo test --workspace --all-features
+      # Default-features pass: catches code that only compiles when an
+      # optional feature happens to be on (the matrix jobs all run
+      # --all-features, so they'd never see it).
+      - run: cargo test --workspace
+
+  semver:
+    name: cargo-semver-checks
+    runs-on: ubuntu-latest
+    # Advisory (continue-on-error): compares the public API against the
+    # latest crates.io release and flags changes that need a version
+    # bump. Breaking changes batch up between 0.x releases by design, so
+    # a red check here means "bump the version before publishing", not
+    # "this PR is broken" — it must not block merges.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: semver
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+
+  doc:
+    name: cargo doc
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo doc --workspace --no-deps --all-features
+
+  deny:
+    name: cargo-deny (licences + dupes + advisories)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          rust-version: 1.94.1
+
+  coverage:
+    name: cargo-llvm-cov
+    runs-on: ubuntu-latest
+    # PR comments need write access; main pushes don't, but the job is
+    # the same shape so we keep one definition.
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.94.1
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Run tests with coverage instrumentation
+        run: cargo llvm-cov --workspace --all-features --no-report
+      - name: Generate lcov report
+        run: cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex 'tests/|examples/'
+      - name: Coverage summary
+        id: cov
+        run: |
+          cargo llvm-cov report --summary-only --ignore-filename-regex 'tests/|examples/' | tee coverage.txt
+          {
+            echo 'summary<<EOF'
+            cat coverage.txt
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+      - name: Post coverage comment
+        if: github.event_name == 'pull_request'
+        uses: marocchino/sticky-pull-request-comment@v3
+        with:
+          header: rustrade-coverage
+          message: |
+            ### Coverage (cargo-llvm-cov)
+
+            ```
+            ${{ steps.cov.outputs.summary }}
+            ```
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lcov-report
+          path: lcov.info
+          retention-days: 14

@@ -181,6 +181,12 @@ ARG REPO_COMMIT=""
 
 ENV SQLX_OFFLINE=${SQLX_OFFLINE}
 
+# Pin the target dir to the build root. With --manifest-path pointing at a
+# nested workspace (e.g. services/janus/Cargo.toml), cargo would otherwise
+# put target/ next to that manifest, and the strip + COPY steps below (which
+# expect /build/target/release/<bin>) would fail.
+ENV CARGO_TARGET_DIR=/build/target
+
 # Acquire workspace source — git clone or local context copy.
 # Both modes land the full workspace at /build so cargo build works identically.
 # ${REPO_COMMIT} participates in the RUN's cache key via the echo; when set it

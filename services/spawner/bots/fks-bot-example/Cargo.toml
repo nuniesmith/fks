@@ -24,7 +24,7 @@ path = "src/main.rs"
 [dependencies]
 # Framework — the facade publishes as `rustrade-framework` (the bare `rustrade`
 # name is taken on crates.io) but is imported as `rustrade`.
-rustrade = { package = "rustrade-framework", version = "0.2" }
+rustrade = { package = "rustrade-framework", path = "../../../../crates/rustrade/crates/rustrade" }
 
 # Async runtime / utilities
 async-trait  = "0.1"

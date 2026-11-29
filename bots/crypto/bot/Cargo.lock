@@ -316,8 +316,6 @@ dependencies = [
 [[package]]
 name = "exchange-apiws"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1c7089bf23f115db6899dd5a064ebbe9d8c54bcf2c9bc81cde63924f321b0e6"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -696,8 +694,6 @@ dependencies = [
 [[package]]
 name = "indicators-ta"
 version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cc2ec5e163f4c1ceef79ba6c183820867ad32bc2cc870664f122bf07ccba7bf"
 dependencies = [
  "chrono",
  "indexmap",
@@ -1083,8 +1079,6 @@ dependencies = [
 [[package]]
 name = "rustrade-core"
 version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "293c73874692cbd074037cb150011997ab50129be382f5207617214994fe7a97"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1098,8 +1092,6 @@ dependencies = [
 [[package]]
 name = "rustrade-framework"
 version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32cc58aef3473046a36fa441ae47bca2a8e64556870695cab883256b94a32055"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1119,8 +1111,6 @@ dependencies = [
 [[package]]
 name = "rustrade-risk"
 version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5be5bb58834120b3f2b85ccaf91fc13573bcfef85e7bde43760082339162a170"
 dependencies = [
  "rustrade-core",
  "serde",
@@ -1131,8 +1121,6 @@ dependencies = [
 [[package]]
 name = "rustrade-supervisor"
 version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3495daadfe739398fcf6156b87f683d733e5e0d1fdc1ee96ecd4d96e4c7708a"
 dependencies = [
  "anyhow",
  "async-trait",

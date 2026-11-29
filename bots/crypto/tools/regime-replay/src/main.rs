@@ -35,7 +35,11 @@ fn main() {
     let mut hmm = HMMRegimeDetector::default_config();
     let stdin = io::stdin();
     let mut out = io::BufWriter::new(io::stdout().lock());
-    writeln!(out, "date,ensemble,ensemble_conf,indicator,indicator_conf,hmm,hmm_conf").unwrap();
+    writeln!(
+        out,
+        "date,ensemble,ensemble_conf,indicator,indicator_conf,hmm,hmm_conf"
+    )
+    .unwrap();
     for (n, line) in stdin.lock().lines().enumerate() {
         let line = line.expect("stdin");
         if n == 0 {
@@ -51,9 +55,21 @@ fn main() {
         let e = ensemble.update(high, low, close);
         let i = indicator.update(high, low, close);
         let h = hmm.update_ohlc(high, low, close);
-        let el = if ensemble.is_ready() { label(e.regime) } else { "warmup" };
-        let il = if indicator.is_ready() { label(i.regime) } else { "warmup" };
-        let hl = if hmm.is_ready() { label(h.regime) } else { "warmup" };
+        let el = if ensemble.is_ready() {
+            label(e.regime)
+        } else {
+            "warmup"
+        };
+        let il = if indicator.is_ready() {
+            label(i.regime)
+        } else {
+            "warmup"
+        };
+        let hl = if hmm.is_ready() {
+            label(h.regime)
+        } else {
+            "warmup"
+        };
         writeln!(
             out,
             "{date},{el},{:.3},{il},{:.3},{hl},{:.3}",

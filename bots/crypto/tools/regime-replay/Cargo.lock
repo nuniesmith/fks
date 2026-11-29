@@ -137,9 +137,7 @@ dependencies = [
 
 [[package]]
 name = "indicators-ta"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1a52250dc6258711742e238c3a29d7d8051318f16a18df6a9621225d64764bb"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "indexmap",

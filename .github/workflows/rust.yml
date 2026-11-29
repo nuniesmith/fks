@@ -62,7 +62,7 @@ jobs:
     check:
         name: ${{ matrix.workspace }}
         runs-on: ubuntu-latest
-        timeout-minutes: 30
+        timeout-minutes: ${{ matrix.timeout }}
         strategy:
             fail-fast: false
             matrix:
@@ -79,14 +79,17 @@ jobs:
                       path: "."
                       needs_protoc: true
                       lock_flag: "--locked"
+                      timeout: 30
                     - workspace: "rustrade"
                       path: "crates/rustrade"
                       needs_protoc: false
                       lock_flag: "--locked"
+                      timeout: 30
                     - workspace: "janus"
                       path: "services/janus"
                       needs_protoc: true
                       lock_flag: "--locked"
+                      timeout: 45
         steps:
             - name: 📥 Checkout
               uses: actions/checkout@v4

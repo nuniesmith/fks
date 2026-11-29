@@ -558,7 +558,7 @@ impl std::str::FromStr for Side {
 /// # Example
 ///
 /// ```rust,no_run
-/// use janus_core::market::{MarketDataBus, MarketDataEvent};
+/// use jflow_core::market::{MarketDataBus, MarketDataEvent};
 ///
 /// let bus = MarketDataBus::new(5000);
 /// let mut rx = bus.subscribe();

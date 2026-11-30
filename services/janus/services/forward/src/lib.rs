@@ -2277,6 +2277,7 @@ pub async fn start_module(state: Arc<janus_core::JanusState>) -> janus_core::Res
                                     .with_metadata("interval", &kline.interval)
                                     .with_metadata("exchange", format!("{}", kline.exchange))
                                     .with_metadata("close_price", format!("{}", kline.close))
+                                    .with_metadata("source_close_time_us", kline.close_time.to_string())
                                     .with_metadata("strategies_count", format!("{}", strategies_used.len()))
                                     .with_metadata("total_votes", format!("{}", strategy_votes.len()));
 
@@ -2457,14 +2458,13 @@ pub async fn start_module(state: Arc<janus_core::JanusState>) -> janus_core::Res
                                 let mut exp_blocked: Option<String> = None;
                                 if final_type != janus_core::SignalType::Hold && avg_confidence >= exec_floor {
                                     // ── Feed-freshness gate (always on) ─────────────
-                                    // A Buy entry must never be submitted on stale
+                                    // An entry on either side must never use stale
                                     // candles: kline.close_time is Unix µs; if the
                                     // freshest bar is older than
                                     // JANUS_MAX_FEED_STALE_SECS (default 300), the
                                     // price the RiskManager sized against may no
-                                    // longer exist. Exits (reduce-only sells) are
-                                    // exempt: closing a position on stale data is
-                                    // safer than being unable to close it at all.
+                                    // longer exist. The client repeats this check
+                                    // for all callers and every transport retry.
                                     let now_us = std::time::SystemTime::now()
                                         .duration_since(std::time::UNIX_EPOCH)
                                         .map(|d| d.as_micros() as i64)
@@ -2475,10 +2475,10 @@ pub async fn start_module(state: Arc<janus_core::JanusState>) -> janus_core::Res
                                         .ok()
                                         .and_then(|v| v.parse().ok())
                                         .unwrap_or(300);
-                                    let stale_buy_entry = final_type == janus_core::SignalType::Buy
-                                        && feed_age_secs > max_feed_age_secs;
+                                    let stale_entry = kline.close_time <= 0 || kline.close_time > now_us
+                                        || feed_age_secs > max_feed_age_secs;
 
-                                    let block_reason = if stale_buy_entry {
+                                    let block_reason = if stale_entry {
                                         Some(format!(
                                             "feed_stale: kline close_time is {feed_age_secs}s old \
                                              (max {max_feed_age_secs}s)"

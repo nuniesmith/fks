@@ -453,14 +453,7 @@ impl ExecutionClient {
         );
 
         // Convert TradingSignal to SubmitSignalRequest
-        let mut request = self.convert_signal_to_request(signal)?;
-
-        // One idempotency key per logical order, minted here — outside the
-        // retry loop — so every retry of this submission carries the same
-        // key and the execution service deduplicates them (across retries
-        // and across restarts). A new key per attempt would defeat that.
-        let client_order_id = format!("jf-{}-{}", signal.signal_id, uuid::Uuid::new_v4());
-        request.client_order_id = Some(client_order_id);
+        let request = self.convert_signal_to_request(signal)?;
 
         // Submit with retries
         let mut attempt = 0;
@@ -468,6 +461,7 @@ impl ExecutionClient {
 
         while attempt < self.config.max_retries {
             attempt += 1;
+            validate_source_time(signal, chrono::Utc::now().timestamp_micros())?;
 
             match self.submit_signal_once(request.clone()).await {
                 Ok(response) => {
@@ -581,9 +575,34 @@ impl ExecutionClient {
 
     /// Convert TradingSignal to execution SubmitSignalRequest
     fn convert_signal_to_request(&self, signal: &TradingSignal) -> Result<SubmitSignalRequest> {
+        if signal.signal_id.trim().is_empty() {
+            anyhow::bail!("execution requires a stable source signal ID");
+        }
+        validate_source_time(signal, chrono::Utc::now().timestamp_micros())?;
+        if signal.metadata.get("risk_check").map(String::as_str) != Some("ok") {
+            anyhow::bail!("execution requires RiskManager approval");
+        }
+        if signal
+            .entry_price
+            .is_none_or(|p| !p.is_finite() || p <= 0.0)
+            || signal.stop_loss.is_some_and(|p| !p.is_finite() || p <= 0.0)
+            || signal
+                .take_profit
+                .is_some_and(|p| !p.is_finite() || p <= 0.0)
+        {
+            anyhow::bail!("execution requires finite positive approved prices");
+        }
         // Determine which exchange to use
         let exchange = self.determine_exchange(signal)?;
         let exchange_config = self.config.get_exchange_config(exchange);
+        if !exchange_config.enabled
+            || !exchange_config.min_quantity.is_finite()
+            || !exchange_config.max_quantity.is_finite()
+            || exchange_config.min_quantity <= 0.0
+            || exchange_config.max_quantity < exchange_config.min_quantity
+        {
+            anyhow::bail!("exchange is disabled or has invalid quantity bounds");
+        }
 
         // Determine side (Buy or Sell)
         let side = if signal.signal_type.is_bullish() {
@@ -591,11 +610,7 @@ impl ExecutionClient {
         } else if signal.signal_type.is_bearish() {
             Side::Sell
         } else {
-            warn!(
-                "HOLD signal type, defaulting to BUY for signal {}",
-                signal.signal_id
-            );
-            Side::Buy
+            anyhow::bail!("non-actionable signal cannot become an order");
         };
 
         // Calculate quantity from the RiskManager-approved size when the
@@ -603,14 +618,13 @@ impl ExecutionClient {
         // multiplied by confidence again, never bumped up to a venue minimum
         // (a size below the minimum means "do not trade this much" — the
         // order is refused), and only clamped down to the venue maximum.
-        // Signals without approved sizing (legacy producers) keep the old
-        // confidence-scaled default.
+        // Missing or invalid approvals never fall back to confidence sizing.
         let quantity = match signal.metadata.get("position_size_units") {
             Some(raw) => {
                 let approved = raw
                     .parse::<f64>()
                     .map_err(|e| anyhow::anyhow!("invalid position_size_units '{raw}': {e}"))?;
-                if approved <= 0.0 {
+                if !approved.is_finite() || approved <= 0.0 {
                     return Err(anyhow::anyhow!(
                         "non-positive approved position_size_units {approved} for signal {}",
                         signal.signal_id
@@ -626,12 +640,7 @@ impl ExecutionClient {
                 }
                 approved.min(exchange_config.max_quantity)
             }
-            None => {
-                let mut quantity = exchange_config.default_quantity * signal.confidence;
-                quantity = quantity.max(exchange_config.min_quantity);
-                quantity = quantity.min(exchange_config.max_quantity);
-                quantity
-            }
+            None => anyhow::bail!("missing RiskManager-approved position_size_units"),
         };
 
         if quantity <= 0.0 {
@@ -695,9 +704,8 @@ impl ExecutionClient {
             time_in_force: exchange_config.default_time_in_force as i32,
             strategy: self.config.default_strategy as i32,
             metadata,
-            // Generated once per signal in `submit_signal` (outside the retry
-            // loop) so retries are idempotent at the execution service.
-            client_order_id: None,
+            // Stable across repeated calls and transport retries of this intent.
+            client_order_id: Some(format!("jf-{}", signal.signal_id)),
             // Reduce-only is set by callers (brain-gated exits); an entry
             // signal is never reduce-only.
             reduce_only: Some(
@@ -760,6 +768,36 @@ impl ExecutionClient {
     }
 }
 
+/// A sell can open a short; only explicit reduce-only orders bypass freshness.
+fn validate_source_time(signal: &TradingSignal, now_us: i64) -> Result<()> {
+    if signal
+        .metadata
+        .get("reduce_only")
+        .is_some_and(|v| v == "true")
+    {
+        return Ok(());
+    }
+    let close_us = signal
+        .metadata
+        .get("source_close_time_us")
+        .context("missing source candle timestamp")?
+        .parse::<i64>()?;
+    let max_age = std::env::var("JANUS_MAX_FEED_STALE_SECS")
+        .unwrap_or_else(|_| "300".into())
+        .parse::<i64>()?;
+    let max_age_us = max_age
+        .checked_mul(1_000_000)
+        .filter(|v| *v > 0)
+        .context("invalid feed age limit")?;
+    let age = now_us
+        .checked_sub(close_us)
+        .context("invalid source candle timestamp")?;
+    if close_us <= 0 || age < 0 || age > max_age_us {
+        anyhow::bail!("source candle is stale or in the future");
+    }
+    Ok(())
+}
+
 /// Response from signal submission
 #[derive(Debug, Clone)]
 pub struct SubmitSignalResponse {
@@ -786,7 +824,14 @@ mod tests {
             entry_price: Some(50000.0),
             stop_loss: Some(49000.0),
             take_profit: Some(52000.0),
-            metadata: std::collections::HashMap::new(),
+            metadata: HashMap::from([
+                ("risk_check".into(), "ok".into()),
+                ("position_size_units".into(), "0.002".into()),
+                (
+                    "source_close_time_us".into(),
+                    chrono::Utc::now().timestamp_micros().to_string(),
+                ),
+            ]),
             timestamp: chrono::Utc::now(),
             source: crate::signal::SignalSource::Strategy {
                 name: "TestStrategy".to_string(),
@@ -840,6 +885,51 @@ mod tests {
         assert_eq!(request.symbol, "BTCUSD");
         assert_eq!(request.exchange, "paper"); // Default is now paper
         assert_eq!(request.side, Side::Buy as i32);
+        assert_eq!(request.quantity, 0.002);
+        assert_eq!(
+            client
+                .convert_signal_to_request(&signal)
+                .unwrap()
+                .client_order_id,
+            request.client_order_id
+        );
+
+        for invalid in ["NaN", "inf", "-1", "0", "0.00001"] {
+            let mut bad = signal.clone();
+            bad.metadata
+                .insert("position_size_units".into(), invalid.into());
+            assert!(
+                client.convert_signal_to_request(&bad).is_err(),
+                "size {invalid}"
+            );
+        }
+        for key in ["risk_check", "position_size_units", "source_close_time_us"] {
+            let mut bad = signal.clone();
+            bad.metadata.remove(key);
+            assert!(
+                client.convert_signal_to_request(&bad).is_err(),
+                "missing {key}"
+            );
+        }
+        for side in [SignalType::Buy, SignalType::Sell] {
+            let mut stale = signal.clone();
+            stale.signal_type = side;
+            stale
+                .metadata
+                .insert("source_close_time_us".into(), "1".into());
+            assert!(client.convert_signal_to_request(&stale).is_err());
+            stale.metadata.insert("reduce_only".into(), "true".into());
+            assert_eq!(
+                client
+                    .convert_signal_to_request(&stale)
+                    .unwrap()
+                    .reduce_only,
+                Some(true)
+            );
+        }
+        let mut hold = signal;
+        hold.signal_type = SignalType::Hold;
+        assert!(client.convert_signal_to_request(&hold).is_err());
     }
 
     #[tokio::test]

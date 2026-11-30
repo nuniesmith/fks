@@ -421,6 +421,8 @@ impl SignalGenerator {
                 name: strategy_name.clone(),
             },
         );
+        trading_signal.signal_id = signal.id.to_string();
+        trading_signal.timestamp = signal.timestamp;
         trading_signal
             .metadata
             .insert("strategy".to_string(), strategy_name);
@@ -443,10 +445,17 @@ impl SignalGenerator {
             "risk_entry_price",
             "risk_stop_loss",
             "risk_take_profit",
+            "source_close_time_us",
+            "reduce_only",
         ] {
             if let Some(val) = signal.metadata.get(key) {
                 trading_signal.metadata.insert(key.to_string(), val.clone());
             }
+        }
+        if signal.signal_type == janus_core::SignalType::Close {
+            trading_signal
+                .metadata
+                .insert("reduce_only".into(), "true".into());
         }
         // Surface the approved entry / stop / take-profit on the TradingSignal
         // fields themselves so both execution paths (direct and brain-gated)

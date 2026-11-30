@@ -120,8 +120,8 @@ impl OrderHistory {
             line.push_str(&escape_tag(exchange_order_id));
         }
 
-        // Add client_order_id tag if available — the durable idempotency key:
-        // duplicate-submission detection and restart recovery look this up.
+        // Record the intent key for diagnostics. TCP ILP has no commit
+        // acknowledgment; this history is not the execution safety journal.
         if let Some(ref client_order_id) = order.client_order_id {
             line.push_str(",client_order_id=");
             line.push_str(&escape_tag(client_order_id));
@@ -243,14 +243,8 @@ impl OrderHistory {
         }
     }
 
-    /// Look up the internal order ID for a client order ID via the QuestDB
-    /// REST API — the durable half of idempotent submission: a retry after a
-    /// restart (or a crash between exchange acceptance and acknowledgment)
-    /// finds the order that was already persisted as an intent.
-    ///
-    /// Fail-closed: when the lookup itself cannot be performed (REST
-    /// unreachable), the caller must refuse to submit rather than risk a
-    /// duplicate order.
+    /// Diagnostic lookup only. An absent row cannot authorize submission:
+    /// asynchronous TCP ILP delivery is not a durable, atomic intent claim.
     pub async fn find_order_id_by_client_order_id(
         &self,
         client_order_id: &str,
@@ -296,14 +290,25 @@ impl OrderHistory {
             )))
         })?;
         // QuestDB /exec shape: {"dataset": [["order-id"], ...], "columns": [...]}
-        if let Some(rows) = body.get("dataset").and_then(|d| d.as_array())
-            && let Some(first_row) = rows.first()
-            && let Some(id) = first_row.as_array().and_then(|row| row.first())
-            && let Some(id_str) = id.as_str()
-        {
-            return Ok(Some(id_str.to_string()));
-        }
-        Ok(None)
+        let malformed = || {
+            ExecutionError::Storage(StorageError::Corruption(
+                "invalid QuestDB lookup response".into(),
+            ))
+        };
+        let rows = body
+            .get("dataset")
+            .and_then(|d| d.as_array())
+            .ok_or_else(malformed)?;
+        let Some(first_row) = rows.first() else {
+            return Ok(None);
+        };
+        let id = first_row
+            .as_array()
+            .and_then(|row| row.first())
+            .and_then(|id| id.as_str())
+            .filter(|id| !id.is_empty())
+            .ok_or_else(malformed)?;
+        Ok(Some(id.to_string()))
     }
 
     /// Get orders by symbol (placeholder - requires REST API or PG wire)

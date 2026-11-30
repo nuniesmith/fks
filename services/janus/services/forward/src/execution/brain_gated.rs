@@ -34,6 +34,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+#[cfg(test)]
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
@@ -501,6 +502,9 @@ impl BrainGatedExecutionClient {
         scale: f64,
         reduce_only: bool,
     ) -> Result<SubmitSignalResponse> {
+        if !scale.is_finite() || !(0.0..=1.0).contains(&scale) {
+            anyhow::bail!("brain scale must be finite and cannot increase the approved risk size");
+        }
         let mut outgoing = signal.clone();
         if self.config.apply_scale_to_signal {
             // Scale the approved position size (the execution client's
@@ -524,7 +528,7 @@ impl BrainGatedExecutionClient {
             .insert("brain_gated".to_string(), "true".to_string());
         outgoing
             .metadata
-            .insert("brain_gated_at".to_string(), Utc::now().to_rfc3339());
+            .insert("brain_gated_at".to_string(), signal.timestamp.to_rfc3339());
         if reduce_only {
             outgoing
                 .metadata

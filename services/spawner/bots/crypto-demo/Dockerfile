@@ -52,15 +52,15 @@ WORKDIR /build
 # path), plus path deps on the in-tree crates (rustrade-framework,
 # indicators-ta, exchange-apiws). Copy them all, preserving the relative
 # layout the manifests expect. Build context is the monorepo root.
-COPY services/spawner/bots/crypto-demo/             ./crypto-demo/
-COPY services/spawner/bots/rustrade-exchange-apiws/ ./rustrade-exchange-apiws/
+COPY services/spawner/bots/crypto-demo/             ./services/spawner/bots/crypto-demo/
+COPY services/spawner/bots/rustrade-exchange-apiws/ ./services/spawner/bots/rustrade-exchange-apiws/
 COPY crates/exchange-apiws ./crates/exchange-apiws
 COPY crates/indicators-ta ./crates/indicators-ta
 COPY crates/rustrade ./crates/rustrade
 
-WORKDIR /build/crypto-demo
+WORKDIR /build/services/spawner/bots/crypto-demo
 RUN cargo build --release --locked && \
-    strip /build/crypto-demo/target/release/crypto-demo
+    strip target/release/crypto-demo
 
 # ─── Runtime ─────────────────────────────────────────────────────────────────
 FROM ${RUNTIME_BASE}
@@ -84,7 +84,7 @@ RUN printf 'precedence ::ffff:0:0/96  100\n' > /etc/gai.conf
 RUN useradd -u 1000 -m -s /bin/bash ${APP_USER}
 
 WORKDIR /app
-COPY --from=builder /build/crypto-demo/target/release/crypto-demo /app/crypto-demo
+COPY --from=builder /build/services/spawner/bots/crypto-demo/target/release/crypto-demo /app/crypto-demo
 
 USER ${APP_USER}
 

@@ -1421,9 +1421,8 @@ services:
             dockerfile: infrastructure/docker/services/spawner/Dockerfile
             args:
                 SERVICE_PORT: "8090"
-                REPO_URL: ${SPAWNER_REPO:-}
-                REPO_REF: ${SPAWNER_REF:-main}
-                REPO_COMMIT: ${SPAWNER_COMMIT:-}
+                # The spawner lives in-tree at services/spawner; build from the
+                # local context like janus and webui.
         image: nuniesmith/fks:spawner
         container_name: fks_bot_spawner
         # The spawner degrades to STATELESS if it cannot reach Postgres at boot —
@@ -1852,15 +1851,13 @@ services:
     rithmic-connector:
         profiles: ["rithmic"]
         build:
-            # rithmic-connector lives in its own PUBLIC repo:
-            #   https://github.com/nuniesmith/rithmic-connector
-            #
-            # Extracted from the private fks-state so a broker or prop firm can
-            # read the code that touches their account and confirm it cannot
-            # place orders — tests/readonly_doctrine.rs there fails the build if
-            # any order-entry call appears in the source.
-            # Building needs the sibling checkout at ../rithmic-connector.
-            context: ../rithmic-connector
+            # rithmic-connector lives in-tree at crates/rithmic-connector (its own
+            # Cargo workspace + lockfile, no path deps outside it), so the crate
+            # directory is the build context. It is public so a broker or prop
+            # firm can read the code that touches their account and confirm it
+            # cannot place orders — tests/readonly_doctrine.rs fails the build
+            # if any order-entry call appears in the source.
+            context: ./crates/rithmic-connector
             dockerfile: Dockerfile
             args:
                 RUST_VERSION: "1.94.1"

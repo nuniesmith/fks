@@ -2,51 +2,43 @@
 
 ## What this repo is
 
-**`fks` is the operational/orchestration root** for the FKS trading
-platform. It runs the production stack, owns infrastructure config (Docker,
-nginx, Prometheus, …), houses the deployment scripts, and **consumes** the
-reusable pieces from their own repos / crates.io.
+**`fks` is the FKS monorepo**: every component of the trading platform lives
+here, with full history (subtree merges, 2026-11-29), and it runs the
+production stack (Docker, nginx, Prometheus, …) and the deployment scripts.
+It is **public**: every secret, strategy and piece of live state lives outside
+it, in the private `fks-state` layer + encrypted snapshots (see
+[`docs/GO_PUBLIC.md`](docs/GO_PUBLIC.md) and
+[`docs/STATE_BACKUP.md`](docs/STATE_BACKUP.md)).
 
-> 🎯 **The split already happened.** `rustrade`, `janus`, `indicators-ta`, and
-> `exchange-apiws` are their own repos; the libraries are on crates.io. This
-> repo wires them together at runtime as the **public orchestrator** — every
-> secret/strategy/state lives outside it, in the private `fks-state` layer +
-> encrypted snapshots (see [`docs/GO_PUBLIC.md`](docs/GO_PUBLIC.md) and
-> [`docs/STATE_BACKUP.md`](docs/STATE_BACKUP.md)). The canonical repo map is
-> [`docs/architecture/PLATFORM_ARCHITECTURE.md`](docs/architecture/PLATFORM_ARCHITECTURE.md);
-> the split history is in [`SPLIT_PLAN.md`](SPLIT_PLAN.md).
-
-**Stack:** Rust + SvelteKit + Docker. ~20 containers. (The Python "Ruby"
-data/engine/trainer service was removed — janus is the platform now. See
+**Stack:** Rust + SvelteKit + Kotlin + Docker. ~20 containers. (The Python
+"Ruby" service was removed — janus is the platform now. See
 [`docs/architecture/RUST_MIGRATION.md`](docs/architecture/RUST_MIGRATION.md).)
 
-### External repos (consumed, not contained)
+### Layout
 
-| Repo | Role | Consumed as |
-|------|------|-------------|
-| [`rustrade`](https://github.com/nuniesmith/rustrade) | trading framework | crates.io `rustrade-framework` 0.5.2 (imports as `rustrade`) |
-| [`janus`](https://github.com/nuniesmith/janus) | trading brain | Docker image (`git clone` at `JANUS_REF`) + `jflow-*` crates |
-| [`indicators-ta`](https://github.com/nuniesmith/indicators-ta) | TA math | crates.io `indicators-ta` 0.2 (imports as `indicators`) |
-| [`exchange-apiws`](https://github.com/nuniesmith/exchange-apiws) | exchange REST/WS | crates.io `exchange-apiws` 0.11.0 |
-| [`fks-web`](https://github.com/nuniesmith/fks-web) | SvelteKit UI | Docker image (`git clone` at `WEB_REF`) |
-| [`fks-spawner`](https://github.com/nuniesmith/fks-spawner) | the **bot factory**: spawner lifecycle service + `crypto-bot-core` SDK + the bots (`spot-portfolio` **production**, `crypto-demo`, `fks-bot-example`, `rustrade-exchange-apiws`) | spawner image via `git clone` (`SPAWNER_REPO`); bot images build from the sibling checkout (`docker build -f bots/spot-portfolio/Dockerfile …` from its root) |
-| `fks-state` *(private)* | trading edges (`bots/crypto-futures` funding bot), `crates/{rithmic-connector,advisor,orb,orb-backtest,orb-briefing}` (read-only Rithmic feed + Discord advisor/ORB decision-support), encrypted state snapshots, strategy docs (`docs/ARCHITECTURE.md`) | local checkout only — `advisor`/`orb-briefing` build via the compose `state` profile, `rithmic-connector` via `rithmic`; the funding image builds there; snapshots via `scripts/fks-state.sh` |
+| Path | What | Notes |
+|------|------|-------|
+| `crates/exchange-apiws` | exchange REST/WS clients | root workspace member; also published to crates.io |
+| `crates/indicators-ta` | TA math (imports as `indicators`) | root workspace member; also published to crates.io |
+| `crates/rustrade` | trading framework (`rustrade-framework`, imports as `rustrade`) | nested workspace; `rust-toolchain.toml` pins 1.94.1 |
+| `crates/rithmic-connector` | read-only Rithmic futures feed | nested workspace; compose profile `rithmic` |
+| `services/janus` | trading brain | nested workspace; **advisory only**, edge not proven |
+| `services/spawner` | spawner service + `crypto-bot-core` SDK + bots (`spot-portfolio`, `crypto-demo`, `fks-bot-example`, `rustrade-exchange-apiws`, Python recorders/edge-search) | each crate its own workspace |
+| `bots/crypto` | the **live Kraken regime bot** (real money) | read `bots/crypto/AGENTS.md` first |
+| `web/` | SvelteKit UI | own `CLAUDE.md` |
+| `mobile/` | Kotlin Multiplatform app | own `AGENTS.md` |
+| `mcp/` | Python MCP server | own `AGENTS.md` |
+| `src/proto/`, `proto/` | `fks-proto` crate + `.proto` sources | root workspace member |
+| `src/sql/` | DB bootstrap baked into the postgres image (`janus/`, `spawner/`) | — |
 
-### Lives in this repo
+The root `Cargo.toml` holds only `src/proto`, `exchange-apiws` and
+`indicators-ta`. Every other Rust workspace keeps its own manifest + lockfile
+and depends on the in-tree crates **by path**. `SPLIT_PLAN.md` and
+`docs/architecture/REPO_TOPOLOGY.md` describe the old split — history only.
 
-| Path | Type | Owns its own docs |
-|--|--|--|
-| `src/web/` | SvelteKit dashboard stub (real UI = `fks-web`) | `CLAUDE.md` + `TODO.md` + `README.md` |
-| `src/proto/` | `fks-proto` crate (protobuf) | — |
-| `src/sql/` | DB bootstrap baked into the postgres image (`janus/`, `spawner/` — the spawner's schema deliberately stays here) | — |
-| `strategies/` | private trading IP (consumes the published crates) | *(planned — superseded by `fks-state`)* |
-
-> **fks is now a pure orchestrator**: compose topology, nginx/monitoring
-> infra, DB bootstrap, proto, docs. All Rust services/bots live in their own
-> repos. The `crypto` repo is dissolved: its spot bot + shared scaffolding are
-> in `fks-spawner`; the futures/funding **trading edges** are in the
-> **private `fks-state`** repo (which also holds `rithmic-connector` and the
-> encrypted state snapshots).
+Still **separate and private**: `fks-state` (trading edges, `advisor` /
+`orb-briefing` via the compose `state` profile, encrypted snapshots via
+`scripts/fks-state.sh`), `fks-governance`, `fks-tapes`.
 
 > **When working in any sub-directory, read its sub-CLAUDE first.** This root
 > file covers cross-cutting concerns: how the pieces wire together at the
@@ -58,9 +50,9 @@ data/engine/trainer service was removed — janus is the platform now. See
 
 | Service | Source | Host port(s) | Notes |
 |---------|--------|--------------|-------|
-| **Janus** | `nuniesmith/janus` (git-clone image) | 7000 / 7001 / 8080 / 8180 | Rust trading brain + native data ingestion + burn ML. The platform. |
-| **WebUI** | `src/web/` (or `nuniesmith/fks-web`) | 3001 | SvelteKit 5 dashboard. Includes `/bots` for spawner control. |
-| **Spawner** | `fks-spawner` repo (git-clone build via `SPAWNER_REPO`) | 8090 | Bot container lifecycle. Mounts `/var/run/docker.sock`, writes Prometheus SD. |
+| **Janus** | `services/janus` | 7000 / 7001 / 8080 / 8180 | Rust trading brain + native data ingestion + burn ML. The platform. |
+| **WebUI** | `web/` | 3001 | SvelteKit 5 dashboard. Includes `/bots` for spawner control. |
+| **Spawner** | `services/spawner` | 8090 | Bot container lifecycle. Mounts `/var/run/docker.sock`, writes Prometheus SD. |
 | **Postgres** | — | 5432 | `janus_db` + `fks_db` on one instance (`fks_db` = spawner schema; renamed from `ruby_db` 2026-07-21, env var `RUBY_DB` retained). |
 | **Redis** | — | 6379 | Shared pub/sub, state, caching. |
 | **QuestDB** | — | 9000 / 9009 / 8812 | Time-series market data. |
@@ -89,23 +81,24 @@ Spawned `fks-bot-*` containers go on `fks_network` with `cap_drop: ALL`,
 ./run.sh health             # check service /health endpoints
 ./run.sh logs <service>     # tail one service
 
-# Rust that lives HERE (the external repos build in their own repos / via git-clone):
-cd src/proto       && cargo check                      # fks-proto
-# spawner + bots test in the fks-spawner repo; rithmic-connector in fks-state
-cd src/web         && npm run check && npm run build
+# Rust: each workspace builds from its own directory (see .github/workflows/rust.yml)
+cargo check --workspace                                  # root: proto + exchange-apiws + indicators-ta
+(cd services/janus && cargo test --workspace --lib)
+(cd services/spawner/crates/spawner && cargo test)
+(cd crates/rustrade && cargo test --workspace --all-features)
+(cd web && npm run check && npm run test:unit && npm run build)
 ```
 
-> To build a service from an external repo locally, set its `*_REPO`/`*_REF`
-> (e.g. `JANUS_REPO`, `JANUS_REF`) or work in that repo directly. Don't
-> re-vendor an external repo back into `crates/`.
+> Every image builds from this checkout with the repo root as context, so
+> path deps resolve. There are no `*_REPO` / `*_REF` clone settings anymore.
 
 ### Docker compose profiles
 
 | Profile | Adds |
 |---------|------|
-| `demo` | `crypto-demo` paper bot driving the janus brain end-to-end (image builds from the sibling `../fks-spawner`) |
+| `demo` | `crypto-demo` paper bot driving the janus brain end-to-end (image builds from `services/spawner/bots/crypto-demo`) |
 | `state` | `advisor` + `orb-briefing` (Discord digests/briefings) — build from the **private** sibling `../fks-state`; `run.sh` auto-enables this profile when that checkout exists |
-| `rithmic` | `rithmic-connector` (read-only futures feed, fks-state) — additionally runtime-gated on `RITHMIC_ENABLED=true` |
+| `rithmic` | `rithmic-connector` (read-only futures feed, `crates/rithmic-connector`) — additionally runtime-gated on `RITHMIC_ENABLED=true` |
 | `qdrant` | Qdrant vector database (now always-on; profile is legacy) |
 
 ### Cleanup commands
@@ -170,16 +163,20 @@ removed; don't add a second data path elsewhere.
 
 ## Cross-cutting code conventions
 
-### Consuming the published crates
+### Depending on the in-tree crates
 
-When `janus` or a `bots/*` crate needs the framework, TA, or exchange code,
-depend on crates.io — never re-vendor:
+Rust code here depends on the framework, TA and exchange crates **by path**,
+never from crates.io (so a change to a crate is tested against its consumers
+in the same PR):
 
 ```toml
-rustrade       = { package = "rustrade-framework", version = "0.5.2" }  # import as `rustrade`
-indicators-ta  = "0.2"                                                  # import as `indicators` (0.2.2)
-exchange-apiws = "0.11.0"
+rustrade       = { package = "rustrade-framework", path = "<rel>/crates/rustrade/crates/rustrade" }
+indicators-ta  = { path = "<rel>/crates/indicators-ta" }      # import as `indicators`
+exchange-apiws = { path = "<rel>/crates/exchange-apiws", default-features = false, features = [...] }
 ```
+
+A Dockerfile that builds such a crate must copy those crates in the same
+relative layout (see `services/spawner/bots/crypto-demo/Dockerfile`).
 
 ### Rust
 
@@ -216,18 +213,18 @@ exchange-apiws = "0.11.0"
 
 ### Adding a new bot/strategy
 
-Create a crate under the **fks-spawner** repo's `bots/` (or, for private
-edges, under `fks-state`'s `bots/`) that depends on the published `rustrade`
-+ `indicators-ta` + `exchange-apiws`. Implement a `rustrade::Brain`. Ship it
-as an `fks-bot-*` Docker image the spawner can launch.
-`fks-spawner/bots/fks-bot-example/` is the working reference.
+Create a crate under `services/spawner/bots/` (or, for private edges, under
+`fks-state`'s `bots/`) with its own `[workspace]`, depending on the in-tree
+`rustrade` + `indicators-ta` + `exchange-apiws` by path. Implement a
+`rustrade::Brain`. Ship it as an `fks-bot-*` Docker image the spawner can
+launch. `services/spawner/bots/fks-bot-example/` is the working reference.
 
 ### Adding a new service to the stack
 
-1. Decide which repo owns it.
+1. Decide where it lives in this tree (or, for private code, `fks-state`).
 2. Add the Dockerfile to `infrastructure/docker/services/<name>/` (or reuse a
-   base image from `infrastructure/docker/base/`). External code builds via the
-   base image's `git clone` path (`*_REPO`/`*_REF`).
+   base image from `infrastructure/docker/base/`; nested Cargo workspaces use
+   its `MANIFEST_PATH` arg).
 3. Add the compose entry with the standard security defaults
    (`security_opt: no-new-privileges:true`, `cap_drop: ALL`,
    `restart: unless-stopped`, healthcheck, logging).
@@ -245,14 +242,11 @@ as an `fks-bot-*` Docker image the spawner can launch.
 
 ## Gotchas
 
-- **No in-tree framework copy.** `rustrade` lives at `nuniesmith/rustrade`
-  on crates.io (facade `rustrade-framework`). The bots (fks-spawner repo)
-  depend on it from crates.io — never re-vendor it into a tree.
-- **Janus and the spawner are no longer in this tree.** Their images always
-  build via `git clone` (`JANUS_REPO` defaults to the janus repo;
-  `SPAWNER_REPO` is set in `.env` — empty fails, there's no local context
-  since #196). `run.sh` sha-pins the clones (`*_COMMIT`). To hack on either,
-  work in its repo and point the `*_REF` at your branch.
+- **Nested workspaces.** `cargo` from the repo root only sees the root
+  workspace; run checks from the workspace's own directory. Don't flatten
+  them into the root without a reason — their lockfiles are deliberate.
+- **Janus is advisory.** Its execution path is not qualified for live money
+  (see `services/janus/AGENTS.md`).
 - **External volumes** are declared `external: true` in `docker-compose.yml`
   (`prometheus_data`, `grafana_data`, `alertmanager_data`). Create them once:
   ```bash
@@ -272,6 +266,6 @@ as an `fks-bot-*` Docker image the spawner can launch.
 
 - **The platform map (canonical):** [`docs/architecture/PLATFORM_ARCHITECTURE.md`](docs/architecture/PLATFORM_ARCHITECTURE.md) — all nine repos, per-repo deep dives, contracts (bot/signal/secrets/observability paths), ports, security model, integration status.
 - **The repo map (historical):** [`docs/architecture/REPO_TOPOLOGY.md`](docs/architecture/REPO_TOPOLOGY.md) — superseded by the above.
-- **Remaining split moves:** [`SPLIT_PLAN.md`](SPLIT_PLAN.md).
+- **Old split plan (superseded by the monorepo):** [`SPLIT_PLAN.md`](SPLIT_PLAN.md).
 - **The cross-cutting roadmap:** [`TODO.md`](TODO.md).
 - **Per-sub-codebase CLAUDE.md files** — read these *first* when working in that directory.

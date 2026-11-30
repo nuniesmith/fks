@@ -6,11 +6,11 @@
 # contract is unchanged (FKSRUNBOOK.md §4; spawner contract: image name prefix
 # `fks-bot-`, env-only config, no volume mounts, metrics on :9091).
 #
-# Build context = the FKS-SPAWNER REPO ROOT (the crate path-deps
-# ../../crates/crypto-bot-core, so both must be in the context — same
-# crates/ + bots/ layout as the original fks tree):
+# Build context = the FKS MONOREPO ROOT (the crate path-deps
+# services/spawner/crates/crypto-bot-core and crates/exchange-apiws, so all
+# three are copied in the monorepo layout):
 #
-#   docker build -f bots/spot-portfolio/Dockerfile -t fks-bot-crypto-spot:latest .
+#   docker build -f services/spawner/bots/spot-portfolio/Dockerfile -t fks-bot-crypto-spot:latest .
 #
 # The TOML is baked from this crate's example unless the operator's tuned
 # (gitignored) `spot-portfolio.toml` sits next to it in `bots/spot-portfolio/`
@@ -39,22 +39,22 @@ RUN apt-get update && \
 
 WORKDIR /build
 
-# The path-dep crate + the bot crate, laid out exactly as in the repo so the
-# crate's `path = "../../crates/crypto-bot-core"` resolves. Cargo.lock pins
-# the exact git revisions of the deps so the build is reproducible.
-COPY crates/crypto-bot-core/Cargo.toml crates/crypto-bot-core/
-COPY crates/crypto-bot-core/src crates/crypto-bot-core/src
-COPY bots/spot-portfolio/Cargo.toml bots/spot-portfolio/Cargo.lock bots/spot-portfolio/
-COPY bots/spot-portfolio/src bots/spot-portfolio/src
+# The path-dep crates + the bot crate, laid out exactly as in the monorepo so
+# the relative `path =` deps resolve. Cargo.lock pins the rest.
+COPY crates/exchange-apiws crates/exchange-apiws
+COPY services/spawner/crates/crypto-bot-core/Cargo.toml services/spawner/crates/crypto-bot-core/
+COPY services/spawner/crates/crypto-bot-core/src services/spawner/crates/crypto-bot-core/src
+COPY services/spawner/bots/spot-portfolio/Cargo.toml services/spawner/bots/spot-portfolio/Cargo.lock services/spawner/bots/spot-portfolio/
+COPY services/spawner/bots/spot-portfolio/src services/spawner/bots/spot-portfolio/src
 
-WORKDIR /build/bots/spot-portfolio
+WORKDIR /build/services/spawner/bots/spot-portfolio
 
 # BuildKit cache mounts keep the cargo registry/git clones and the target dir
 # warm across builds. The release binaries are copied OUT of the cache-mounted
 # target dir within the same RUN so they survive into the image.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/build/bots/spot-portfolio/target \
+    --mount=type=cache,target=/build/services/spawner/bots/spot-portfolio/target \
     cargo build --release --locked \
         --bin spot-portfolio --bin spot-optimize && \
     cp target/release/spot-portfolio /usr/local/bin/spot-portfolio && \
@@ -106,7 +106,7 @@ COPY --from=builder /usr/local/bin/spot-portfolio /usr/local/bin/spot-portfolio
 # net-worth only counts cash + TARGETED assets (src/spot/rebalance.rs::plan),
 # so the tuned target baskets are what make the number match reality.
 # ⚠️ Whichever lands, `live` in it MUST stay false for this image (§6).
-COPY --chown=root:root bots/spot-portfolio/spot-portfolio.example.toml bots/spot-portfolio/spot-portfolio*.toml* /tmp/cfg/
+COPY --chown=root:root services/spawner/bots/spot-portfolio/spot-portfolio.example.toml services/spawner/bots/spot-portfolio/spot-portfolio*.toml* /tmp/cfg/
 USER root
 RUN mkdir -p /etc/crypto && \
     if [ -f /tmp/cfg/spot-portfolio.toml ]; then \

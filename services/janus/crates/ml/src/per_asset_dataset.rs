@@ -23,6 +23,8 @@ pub struct Sample {
     pub features: Vec<f32>,
     /// Class label at the window's last bar (0 flat / 1 long / 2 short / 3 loss).
     pub label: i64,
+    /// Original source bar where the feature window ends, even after filtering.
+    pub bar_index: usize,
 }
 
 /// Build sliding-window training samples from a precomputed feature matrix.
@@ -79,6 +81,7 @@ pub fn make_windows(
         out.push(Sample {
             features: sample,
             label: labels[bar],
+            bar_index: bar,
         });
     }
     out
@@ -179,6 +182,7 @@ mod tests {
         // Bars 10..30 invalid → windows end at bars (window-1)..10 only.
         let mut valid = vec![true; n_bars];
         valid[10..].fill(false);
+        valid[6] = false;
         let samples = make_windows(
             &features,
             n_features,
@@ -188,7 +192,10 @@ mod tests {
             window,
             Some(window - 1),
         );
-        assert_eq!(samples.len(), 10 - (window - 1));
+        assert_eq!(
+            samples.iter().map(|s| s.bar_index).collect::<Vec<_>>(),
+            vec![4, 5, 7, 8, 9]
+        );
         assert!(samples.iter().all(|s| s.label == 1));
     }
 

@@ -117,7 +117,28 @@ pub fn backtest_signals(
     cfg: &BacktestConfig,
 ) -> BacktestReport {
     let n = close.len();
-    if n == 0 || preds.len() != n || open.len() != n || high.len() != n || low.len() != n {
+    if n == 0
+        || preds.len() != n
+        || open.len() != n
+        || high.len() != n
+        || low.len() != n
+        || cfg.max_hold_bars == 0
+        || cfg.atr_period == 0
+        || !cfg.tp_atr_mult.is_finite()
+        || cfg.tp_atr_mult <= 0.0
+        || !cfg.sl_atr_mult.is_finite()
+        || cfg.sl_atr_mult <= 0.0
+        || !cfg.cost_per_side.is_finite()
+        || cfg.cost_per_side < 0.0
+        || !cfg.conf_threshold.is_finite()
+        || !(0.0..=1.0).contains(&cfg.conf_threshold)
+        || open
+            .iter()
+            .chain(high)
+            .chain(low)
+            .chain(close)
+            .any(|p| !p.is_finite() || *p <= 0.0)
+    {
         return BacktestReport::default();
     }
     let atr = wilder_atr(high, low, close, cfg.atr_period);
@@ -136,7 +157,7 @@ pub fn backtest_signals(
                 continue;
             }
         };
-        if conf < cfg.conf_threshold || atr[i] <= 0.0 {
+        if !conf.is_finite() || conf < cfg.conf_threshold || atr[i] <= 0.0 {
             i += 1;
             continue;
         }
@@ -301,6 +322,27 @@ mod tests {
         // Up-trend long that reaches TP must be net positive after small costs.
         assert!(r.net_return > 0.0, "net {}", r.net_return);
         assert_eq!(r.wins, 1);
+        // A zero hold previously exited before the next-open entry; invalid
+        // cost/threshold values must not manufacture a performance result.
+        for bad in [
+            BacktestConfig {
+                max_hold_bars: 0,
+                ..cfg.clone()
+            },
+            BacktestConfig {
+                cost_per_side: f64::NAN,
+                ..cfg.clone()
+            },
+            BacktestConfig {
+                conf_threshold: f64::NAN,
+                ..cfg.clone()
+            },
+        ] {
+            assert_eq!(
+                backtest_signals(&preds, &open, &high, &low, &close, &bad).n_trades,
+                0
+            );
+        }
     }
 
     #[test]

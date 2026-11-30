@@ -2,6 +2,36 @@
 
 **Standalone trade execution and position management microservice**
 
+## Current runnable boundary
+
+Janus remains advisory in fks; its trading edge is unproven. The standalone
+execution binary only wires `EXECUTION_BACKEND=paper`; `live` is refused. The
+exchange features below describe library components, not a qualified live path.
+
+Paper startup requires `EXECUTION_JOURNAL_PATH` on persistent local storage.
+One process holds an exclusive lock and fsyncs each intent before venue placement.
+QuestDB TCP ILP is an audit sink, **not** an acknowledged durable intent store.
+Concurrent retries of the same unchanged client ID share one order in-session;
+conflicting payloads and rejected/ambiguous outcomes never return success.
+
+**Account recovery is not implemented.** Any nonempty journal blocks restart;
+uncertain submission/persistence outcomes stop further submissions in-session.
+Do not delete or rotate that journal automatically. Reconcile and archive the
+previous experiment before explicitly choosing a fresh journal for a new paper
+account. This is a fail-closed guard, not transparent crash recovery.
+
+Paper markets fill at a supplied reference price with adverse slippage and fees.
+`PAPER_QUOTE_CURRENCY` defaults to `USD` (also `USDT`/`USDC`); symbols must use that
+quote. Gross marked exposure is capped at 1× equity. Marks update on fills only,
+not continuously from the market. Position P&L is gross of fees; account equity
+includes paid fees. `GetAccount` defaults to the paper venue and queries its
+balance rather than estimating cash from position values. Plain limits rest
+unfilled; conditional orders and resting reduce-only orders are refused.
+Stop-loss/take-profit metadata does
+**not** install protective brackets. Neither funding, borrow costs, liquidation,
+latency nor order-book liquidity is modeled. Do not treat this simulator as
+evidence that live execution or automated position protection is ready.
+
 ---
 
 ## Overview

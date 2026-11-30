@@ -122,14 +122,10 @@ impl Position {
             (is_positive(a) && is_positive(b)) || (is_negative(a) && is_negative(b))
         };
 
-        // Calculate realized P&L if closing or reducing position
-        // This happens when the position size decreases in absolute value
+        // Every opposing fill closes min(old size, fill size), including flips.
         let old_abs = old_size.abs();
-        let new_abs = new_size.abs();
-
-        if old_size != Decimal::ZERO && new_abs < old_abs {
-            // Position is being reduced or fully closed
-            let closed_qty = old_abs - new_abs;
+        if old_size != Decimal::ZERO && !same_sign(old_size, signed_qty) {
+            let closed_qty = old_abs.min(fill_qty);
 
             if closed_qty > Decimal::ZERO && self.entry_price > Decimal::ZERO {
                 let pnl_per_unit = if old_size > Decimal::ZERO {
@@ -151,7 +147,7 @@ impl Position {
         }
 
         // Update position size and entry price
-        if same_sign(new_size, old_size) || old_size == Decimal::ZERO {
+        if same_sign(signed_qty, old_size) || old_size == Decimal::ZERO {
             // Adding to position or opening new
             let total_cost = old_size.abs() * self.entry_price + fill_qty * fill_price;
             self.size = new_size;
@@ -166,6 +162,9 @@ impl Position {
                 self.entry_price = fill_price;
             }
         }
+        if new_size.is_zero() {
+            self.entry_price = Decimal::ZERO;
+        }
 
         // Update side
         self.side = if self.size > Decimal::ZERO {
@@ -177,6 +176,7 @@ impl Position {
         };
 
         self.updated_at = chrono::Utc::now();
+        self.mark_price = fill_price;
         self.recalculate_pnl();
 
         Ok(())
@@ -195,6 +195,9 @@ impl Position {
             self.unrealized_pnl = Decimal::ZERO;
             self.unrealized_pnl_pct = Decimal::ZERO;
             self.position_value = Decimal::ZERO;
+            self.total_pnl = self.realized_pnl;
+            self.initial_margin = Decimal::ZERO;
+            self.maintenance_margin = Decimal::ZERO;
             return;
         }
 

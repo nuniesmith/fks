@@ -39,8 +39,8 @@ Uses the labeler defaults, which match `BreakoutLabelConfig::default()`
 (consolidation_bars 20, atr_mult 5.5, breakout_wait 40, tp/sl 1.5/1.0,
 max_hold 90, atr_period 14).
 
-> **Semantics note (2026-11):** the Rust labeler now fills gap-over breakouts
-> at the breakout bar's **open** and resolves TP/SL ties to the **stop** —
+> **Semantics note (2026-11):** the Rust labeler confirms a breakout at the close,
+> enters at the **following bar's open**, checks the entry bar, and resolves TP/SL ties to the **stop** —
 > deliberately stricter than the legacy Python oracle in
 > `fks/src/ruby/src/ml/labeler.py`. Goldens recorded from the old oracle will
 > fail; regenerate only from an oracle updated to the same rules.

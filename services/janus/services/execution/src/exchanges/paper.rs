@@ -48,6 +48,8 @@ pub struct PaperConfig {
     pub taker_fee_bps: f64,
     /// Simulated starting cash balance (quote currency).
     pub initial_balance: f64,
+    /// One quote currency per isolated paper account.
+    pub quote_currency: String,
 }
 
 impl Default for PaperConfig {
@@ -56,28 +58,31 @@ impl Default for PaperConfig {
             slippage_bps: 2.0,
             taker_fee_bps: 10.0,
             initial_balance: 100_000.0,
+            quote_currency: "USD".into(),
         }
     }
 }
 
 impl PaperConfig {
     /// Read from the environment (`PAPER_SLIPPAGE_BPS`, `PAPER_TAKER_FEE_BPS`,
-    /// `PAPER_INITIAL_BALANCE`), falling back to the defaults above.
+    /// `PAPER_INITIAL_BALANCE`). Missing values use defaults; malformed values
+    /// become invalid and are refused by `validate` before trading.
     pub fn from_env() -> Self {
         let d = Self::default();
         Self {
             slippage_bps: std::env::var("PAPER_SLIPPAGE_BPS")
                 .ok()
-                .and_then(|v| v.parse().ok())
+                .map(|v| v.parse().unwrap_or(f64::NAN))
                 .unwrap_or(d.slippage_bps),
             taker_fee_bps: std::env::var("PAPER_TAKER_FEE_BPS")
                 .ok()
-                .and_then(|v| v.parse().ok())
+                .map(|v| v.parse().unwrap_or(f64::NAN))
                 .unwrap_or(d.taker_fee_bps),
             initial_balance: std::env::var("PAPER_INITIAL_BALANCE")
                 .ok()
-                .and_then(|v| v.parse().ok())
+                .map(|v| v.parse().unwrap_or(f64::NAN))
                 .unwrap_or(d.initial_balance),
+            quote_currency: std::env::var("PAPER_QUOTE_CURRENCY").unwrap_or(d.quote_currency),
         }
     }
 }
@@ -101,7 +106,7 @@ struct PaperAccount {
     /// Fills awaiting pickup by [`PaperExchange::take_fill`].
     pending_fills: HashMap<String, Fill>,
     /// Net position size per symbol (positive long, negative short).
-    positions: HashMap<String, Position>,
+    positions: HashMap<String, crate::positions::Position>,
     /// Cash balance (quote currency).
     cash: Decimal,
 }
@@ -136,6 +141,23 @@ impl PaperExchange {
     /// Create with configuration from the environment.
     pub fn from_env() -> Self {
         Self::new(PaperConfig::from_env())
+    }
+
+    /// Refuse invalid costs rather than silently running a zero-cost simulation.
+    pub fn validate(&self) -> Result<()> {
+        if !self.config.slippage_bps.is_finite()
+            || !(0.0..10_000.0).contains(&self.config.slippage_bps)
+            || !self.config.taker_fee_bps.is_finite()
+            || !(0.0..10_000.0).contains(&self.config.taker_fee_bps)
+            || !self.config.initial_balance.is_finite()
+            || self.config.initial_balance <= 0.0
+            || !matches!(self.config.quote_currency.as_str(), "USD" | "USDT" | "USDC")
+        {
+            return Err(ExecutionError::Config(
+                "paper costs must be finite in [0, 10000) bps and initial balance positive".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// The reference price for an order: the explicit limit/entry price, else
@@ -202,7 +224,7 @@ impl PaperExchange {
         let position_size = account
             .positions
             .get(&order.symbol)
-            .map(|p| p.quantity)
+            .map(|p| p.size)
             .unwrap_or(Decimal::ZERO);
 
         // Reduce-only enforcement against the paper account's own book: a
@@ -242,44 +264,29 @@ impl PaperExchange {
             OrderSide::Buy => -(notional + fee),
             OrderSide::Sell => notional - fee,
         };
-        account.cash += delta;
-        let signed_qty = match order.side {
-            OrderSide::Buy => order.quantity,
-            OrderSide::Sell => -order.quantity,
-        };
-        let entry = account
+        let mut position = account
             .positions
-            .entry(order.symbol.clone())
-            .or_insert_with(|| Position {
-                symbol: order.symbol.clone(),
-                exchange: "paper".to_string(),
-                side: crate::types::PositionSide::Long,
-                quantity: Decimal::ZERO,
-                average_entry_price: Decimal::ZERO,
-                current_price: Decimal::ZERO,
-                unrealized_pnl: Decimal::ZERO,
-                realized_pnl: Decimal::ZERO,
-                margin_used: Decimal::ZERO,
-                liquidation_price: None,
-                opened_at: Utc::now(),
-                updated_at: Utc::now(),
+            .get(&order.symbol)
+            .cloned()
+            .unwrap_or_else(|| {
+                crate::positions::Position::new(order.symbol.clone(), "paper".into())
             });
-        // First fill on a flat book sets the average entry; increases keep
-        // the weighted average (fills are near-identical prices in paper).
-        if entry.average_entry_price.is_zero() {
-            entry.average_entry_price = fill_price;
+        position.apply_fill(order.side, order.quantity, fill_price)?;
+        let other_positions = account
+            .positions
+            .values()
+            .filter(|p| p.symbol != order.symbol);
+        let other_value: Decimal = other_positions.clone().map(|p| p.size * p.mark_price).sum();
+        let other_exposure: Decimal = other_positions.map(|p| p.size.abs() * p.mark_price).sum();
+        let equity = account.cash + delta + other_value + position.size * fill_price;
+        let exposure = other_exposure + position.size.abs() * fill_price;
+        if !order.reduce_only && exposure > equity {
+            return Err(ExecutionError::RiskViolation(
+                "paper account has insufficient collateral (1x gross exposure limit)".into(),
+            ));
         }
-        entry.quantity += signed_qty;
-        entry.current_price = fill_price;
-        entry.updated_at = Utc::now();
-        entry.side = if entry.quantity.is_sign_positive() {
-            crate::types::PositionSide::Long
-        } else {
-            crate::types::PositionSide::Short
-        };
-        if entry.quantity.is_zero() {
-            account.positions.remove(&order.symbol);
-        }
+        account.cash += delta;
+        account.positions.insert(order.symbol.clone(), position);
 
         let fill = Fill {
             id: Uuid::new_v4().to_string(),
@@ -287,7 +294,7 @@ impl PaperExchange {
             quantity: order.quantity,
             price: fill_price,
             fee,
-            fee_currency: "USDT".to_string(),
+            fee_currency: self.config.quote_currency.clone(),
             side: order.side,
             timestamp: Utc::now(),
             is_maker: false,
@@ -351,6 +358,17 @@ impl Exchange for PaperExchange {
     }
 
     async fn place_order(&self, order: &Order) -> Result<String> {
+        self.validate()?;
+        if order.exchange != "paper" || order.quantity <= Decimal::ZERO {
+            return Err(ExecutionError::Validation(
+                "paper orders require exchange=paper and positive quantity".into(),
+            ));
+        }
+        if !order.symbol.ends_with(&self.config.quote_currency) {
+            return Err(ExecutionError::Validation(
+                "symbol must use the paper account quote currency".into(),
+            ));
+        }
         let exchange_order_id = format!("paper-{}", Uuid::new_v4());
         debug!(
             symbol = %order.symbol,
@@ -363,15 +381,14 @@ impl Exchange for PaperExchange {
             crate::types::OrderTypeEnum::Market => {
                 self.simulate_market_fill(order, &exchange_order_id)?;
             }
-            _ => {
-                // Limit/stop orders rest — the simulator does not claim fills
-                // it cannot observe.
+            crate::types::OrderTypeEnum::Limit if !order.reduce_only => {
                 warn!(
                     exchange_order_id = %exchange_order_id,
                     "paper: non-market order rests unfilled (no simulated book)"
                 );
                 self.record_resting(order, &exchange_order_id);
             }
+            _ => return Err(ExecutionError::Validation("paper supports market orders and unfilled plain limits only; protective/conditional and resting reduce-only orders are not implemented".into())),
         }
         Ok(exchange_order_id)
     }
@@ -453,11 +470,22 @@ impl Exchange for PaperExchange {
 
     async fn get_balance(&self) -> Result<Balance> {
         let account = self.account.lock().unwrap();
+        let value: Decimal = account
+            .positions
+            .values()
+            .map(|p| p.size * p.mark_price)
+            .sum();
+        let used: Decimal = account
+            .positions
+            .values()
+            .map(|p| p.size.abs() * p.mark_price)
+            .sum();
+        let total = account.cash + value;
         Ok(Balance {
-            total: account.cash,
-            available: account.cash,
-            used: Decimal::ZERO,
-            currency: "USDT".to_string(),
+            total,
+            available: (total - used).max(Decimal::ZERO),
+            used,
+            currency: self.config.quote_currency.clone(),
             timestamp: Utc::now(),
         })
     }
@@ -467,8 +495,25 @@ impl Exchange for PaperExchange {
         Ok(account
             .positions
             .values()
-            .filter(|p| symbol.is_none_or(|s| p.symbol == s))
-            .cloned()
+            .filter(|p| !p.size.is_zero() && symbol.is_none_or(|s| p.symbol == s))
+            .map(|p| Position {
+                symbol: p.symbol.clone(),
+                exchange: p.exchange.clone(),
+                side: if p.size > Decimal::ZERO {
+                    crate::types::PositionSide::Long
+                } else {
+                    crate::types::PositionSide::Short
+                },
+                quantity: p.size.abs(),
+                average_entry_price: p.entry_price,
+                current_price: p.mark_price,
+                unrealized_pnl: p.unrealized_pnl,
+                realized_pnl: p.realized_pnl,
+                margin_used: p.size.abs() * p.mark_price,
+                liquidation_price: None,
+                opened_at: p.updated_at,
+                updated_at: p.updated_at,
+            })
             .collect())
     }
 
@@ -508,11 +553,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn weighted_entry_partial_close_flip_and_collateral() {
+        let paper = PaperExchange::new(PaperConfig {
+            slippage_bps: 0.0,
+            taker_fee_bps: 0.0,
+            initial_balance: 1000.0,
+            ..PaperConfig::default()
+        });
+        for (side, qty, price) in [
+            (OrderSide::Buy, 2, 100),
+            (OrderSide::Buy, 1, 130),
+            (OrderSide::Sell, 1, 140),
+        ] {
+            paper
+                .place_order(&market_order(
+                    side,
+                    Decimal::from(qty),
+                    Decimal::from(price),
+                ))
+                .await
+                .unwrap();
+        }
+        let position = paper.get_positions(None).await.unwrap().remove(0);
+        assert_eq!(position.quantity, Decimal::from(2));
+        assert_eq!(position.average_entry_price, Decimal::from(110));
+        assert_eq!(position.realized_pnl, Decimal::from(30));
+        assert_eq!(position.unrealized_pnl, Decimal::from(60));
+        assert_eq!(
+            paper.get_balance().await.unwrap().total,
+            Decimal::from(1090)
+        );
+        paper
+            .place_order(&market_order(
+                OrderSide::Sell,
+                Decimal::from(3),
+                Decimal::from(120),
+            ))
+            .await
+            .unwrap();
+        let short = paper.get_positions(None).await.unwrap().remove(0);
+        assert_eq!(short.side, crate::types::PositionSide::Short);
+        assert_eq!(short.quantity, Decimal::ONE);
+        assert_eq!(short.average_entry_price, Decimal::from(120));
+        assert_eq!(short.realized_pnl, Decimal::from(50));
+        assert_eq!(
+            paper.get_balance().await.unwrap().total,
+            Decimal::from(1050)
+        );
+        // Short-sale proceeds are not extra collateral for unlimited selling.
+        assert!(
+            paper
+                .place_order(&market_order(
+                    OrderSide::Sell,
+                    Decimal::from(10),
+                    Decimal::from(120)
+                ))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            paper.get_positions(None).await.unwrap()[0].quantity,
+            Decimal::ONE
+        );
+        assert_eq!(
+            paper.get_balance().await.unwrap().total,
+            Decimal::from(1050)
+        );
+    }
+
+    #[tokio::test]
     async fn market_buy_fills_at_slipped_price_with_fee() {
         let paper = PaperExchange::new(PaperConfig {
             slippage_bps: 2.0,
             taker_fee_bps: 10.0,
             initial_balance: 100_000.0,
+            quote_currency: "USD".into(),
         });
         let order = market_order(OrderSide::Buy, Decimal::from(1), Decimal::from(100));
         let id = paper.place_order(&order).await.unwrap();
@@ -526,9 +641,10 @@ mod tests {
         // Cash reduced by notional + fee.
         let balance = paper.get_balance().await.unwrap();
         assert_eq!(
-            balance.total,
+            balance.available,
             Decimal::from(100_000) - Decimal::new(10002, 2) - expected_fee
         );
+        assert_eq!(balance.total, Decimal::from(100_000) - expected_fee);
         // Position opened long 1.
         let positions = paper.get_positions(Some("BTCUSD")).await.unwrap();
         assert_eq!(positions.len(), 1);

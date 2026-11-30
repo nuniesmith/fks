@@ -347,19 +347,18 @@ fn evaluate(
 /// to form both splits.
 /// Partition terminal-bar-ordered windows into a purged (train, val) split.
 ///
-/// `all[k]` ends at bar `first_bar + k`. Training keeps windows whose forward
+/// Samples retain their source bar after validity filtering. Training keeps windows whose forward
 /// label horizon stays strictly before `split_bar`; validation keeps windows in
 /// `[split_bar, val_end)`; the `horizon`-wide band in between is purged.
 fn split_purged(
     all: &[Sample],
-    first_bar: usize,
     horizon: usize,
     split_bar: usize,
     val_end: usize,
 ) -> (Vec<Sample>, Vec<Sample>) {
     let (mut train, mut val) = (Vec::new(), Vec::new());
-    for (k, s) in all.iter().enumerate() {
-        let t = first_bar + k;
+    for s in all {
+        let t = s.bar_index;
         if t + horizon < split_bar {
             train.push(s.clone());
         } else if t >= split_bar && t < val_end {
@@ -407,17 +406,16 @@ pub fn train_champion_with_holdout<B: AutodiffBackend>(
         return None;
     }
 
-    // all[k] is the window ending at bar `first_bar + k` (mirrors make_windows).
     // Bars with an unobservable outcome (the final label-horizon tail) were
     // already dropped by the validity mask, so the holdout never scores them.
-    let first_bar = (cfg.window + crate::per_asset_dataset::WARMUP_EXTRA).max(cfg.window - 1);
+    let first_bar = all[0].bar_index;
     let horizon = cfg.label.max_breakout_wait + cfg.label.max_hold_bars;
     let split_bar = ((n_bars as f64) * (1.0 - val_frac)) as usize;
     if split_bar <= first_bar + horizon || split_bar >= n_bars {
         return None;
     }
 
-    let (train_samples, val_samples) = split_purged(&all, first_bar, horizon, split_bar, n_bars);
+    let (train_samples, val_samples) = split_purged(&all, horizon, split_bar, n_bars);
     if train_samples.is_empty() || val_samples.is_empty() {
         return None;
     }
@@ -492,7 +490,7 @@ pub fn train_walk_forward<B: AutodiffBackend>(
         return None;
     }
 
-    let first_bar = (cfg.window + crate::per_asset_dataset::WARMUP_EXTRA).max(cfg.window - 1);
+    let first_bar = all[0].bar_index;
     let horizon = cfg.label.max_breakout_wait + cfg.label.max_hold_bars;
     // Last bar with a fully observable forward label — the labeler's exclusive
     // endpoint (`n - horizon - 1`), so validation never scores unknown labels.
@@ -513,7 +511,7 @@ pub fn train_walk_forward<B: AutodiffBackend>(
         } else {
             first_bar + (f + 2) * seg
         };
-        let (train, val) = split_purged(&all, first_bar, horizon, split_bar, val_end);
+        let (train, val) = split_purged(&all, horizon, split_bar, val_end);
         if train.is_empty() || val.is_empty() {
             continue;
         }
@@ -647,7 +645,7 @@ pub fn walk_forward_backtest<B: AutodiffBackend>(
     let lo: Vec<f64> = low.iter().map(|&x| x as f64).collect();
     let cl: Vec<f64> = close.iter().map(|&x| x as f64).collect();
 
-    let first_bar = (cfg.window + crate::per_asset_dataset::WARMUP_EXTRA).max(cfg.window - 1);
+    let first_bar = all[0].bar_index;
     let horizon = cfg.label.max_breakout_wait + cfg.label.max_hold_bars;
     // Last bar with a fully observable forward label — the labeler's exclusive
     // endpoint (`n - horizon - 1`), so no fold simulates on unknown labels.
@@ -668,15 +666,19 @@ pub fn walk_forward_backtest<B: AutodiffBackend>(
         } else {
             first_bar + (f + 2) * seg
         };
-        let (train, val) = split_purged(&all, first_bar, horizon, split_bar, val_end);
+        let (train, val) = split_purged(&all, horizon, split_bar, val_end);
         if train.is_empty() || val.is_empty() {
             continue;
         }
         let Some((model, _r)) = train_on_samples::<B>(&train, cfg) else {
             continue;
         };
-        // val sample m corresponds to bar `split_bar + m` (contiguous run).
-        let preds = predict_samples(&model, &val, cfg);
+        // Keep the real price timeline; a missing sample casts no vote rather
+        // than shifting all later predictions onto earlier candles.
+        let mut preds = vec![(0, 0.0); val_end - split_bar];
+        for (sample, prediction) in val.iter().zip(predict_samples(&model, &val, cfg)) {
+            preds[sample.bar_index - split_bar] = prediction;
+        }
         let lo_b = split_bar;
         let hi_b = split_bar + preds.len();
         if hi_b > n_bars {
@@ -791,6 +793,12 @@ mod tests {
             epochs: 2,
             warmup_epochs: 1,
             early_stopping_patience: 99,
+            // Label warmup exceeds the feature warmup (94), so filtering
+            // removes bars at the head rather than only the final tail.
+            label: BreakoutLabelConfig {
+                consolidation_bars: 150,
+                ..Default::default()
+            },
             ..TrainChampionConfig::default()
         };
         let (_model, report, m) =
@@ -809,6 +817,11 @@ mod tests {
         );
         assert!(m.n_train > 0 && m.n_val > 0, "both splits populated");
         assert_eq!(report.samples, m.n_train, "report reflects the train split");
+        assert_eq!(
+            m.n_train, 546,
+            "source bars 164..710, not compacted sample offsets"
+        );
+        assert_eq!(m.n_val, 229, "source bars 840..1069");
 
         // The purge dropped a horizon-sized band → splits don't cover all windows.
         let total_windows = 1200 - (cfg.window + crate::per_asset_dataset::WARMUP_EXTRA);

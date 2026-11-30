@@ -15,10 +15,10 @@
 //!    consolidation → label flat.
 //! 3. Scan up to `max_breakout_wait` bars ahead for a *close* beyond the range;
 //!    no breakout → flat.
-//! 4. The executable entry is the breakout level, **or the breakout bar's open
-//!    when it gaps over the range** — a bar that opens beyond the old boundary
-//!    was never fillable at that level.
-//! 5. From the breakout bar, size an ATR bracket and walk forward up to
+//! 4. After the breakout close confirms direction, enter at the **next bar's
+//!    open**. Neither the range boundary nor the confirming bar's open is an
+//!    executable price for a close-confirmed decision.
+//! 5. Using the breakout-bar ATR, walk forward from the entry bar for up to
 //!    `max_hold_bars`: SL hit → loss, TP hit → long/short (win), timeout →
 //!    flat. A bar touching both resolves to the **stop** (the conservative
 //!    assumption, matching the backtest simulator).
@@ -147,7 +147,24 @@ pub fn generate_labels_breakout_labeled(
     cfg: &BreakoutLabelConfig,
 ) -> LabeledSeries {
     let n = close.len();
-    if n < cfg.min_rows() || high.len() != n || low.len() != n || open.len() != n {
+    if n < cfg.min_rows()
+        || high.len() != n
+        || low.len() != n
+        || open.len() != n
+        || cfg.consolidation_bars == 0
+        || cfg.atr_period == 0
+        || cfg.max_hold_bars == 0
+        || cfg.max_breakout_wait == 0
+        || [cfg.consolidation_atr_mult, cfg.tp_atr_mult, cfg.sl_atr_mult]
+            .iter()
+            .any(|p| !p.is_finite() || *p <= 0.0)
+        || open
+            .iter()
+            .chain(high)
+            .chain(low)
+            .chain(close)
+            .any(|p| !p.is_finite() || *p <= 0.0)
+    {
         return LabeledSeries {
             labels: vec![LABEL_FLAT; n],
             valid: vec![false; n],
@@ -193,19 +210,14 @@ pub fn generate_labels_breakout_labeled(
         // Scan forward for the first close beyond the range.
         let mut direction = LABEL_FLAT;
         let mut breakout_idx = 0usize;
-        let mut entry_price = 0.0;
         let scan_end = (i + cfg.max_breakout_wait + 1).min(n);
         for j in (i + 1)..scan_end {
             if cl[j] > range_h {
                 direction = LABEL_LONG;
-                // Executable entry: a bar that *opens* beyond the range was
-                // never fillable at the stale boundary — fill at its open.
-                entry_price = range_h.max(op[j]);
                 breakout_idx = j;
                 break;
             } else if cl[j] < range_l {
                 direction = LABEL_SHORT;
-                entry_price = range_l.min(op[j]);
                 breakout_idx = j;
                 break;
             }
@@ -213,6 +225,7 @@ pub fn generate_labels_breakout_labeled(
         if direction == LABEL_FLAT {
             continue;
         }
+        let entry_price = op[breakout_idx + 1];
 
         // ATR bracket sized at the breakout bar.
         let mut atr_j = atr[breakout_idx];
@@ -328,8 +341,7 @@ mod tests {
 
     /// Tight consolidation then a clean upward breakout that hits TP must
     /// produce at least one LONG label, and only valid classes. The breakout
-    /// ramps through the range (its open stays below the range high), so the
-    /// executable entry is the range high itself.
+    /// confirms at its close, and price reaches the target after next-open entry.
     #[test]
     fn consolidation_then_breakout_labels_long() {
         let cfg = BreakoutLabelConfig::default();
@@ -350,6 +362,7 @@ mod tests {
             high[i] = 103.3;
             low[i] = 102.7;
         }
+        high[150] = 105.0;
         let labeled = generate_labels_breakout_labeled(&open, &high, &low, &close, &cfg);
         let labels = &labeled.labels;
         assert!(
@@ -387,25 +400,23 @@ mod tests {
         assert!(!labeled.valid[n - horizon - 1..].contains(&true));
     }
 
-    /// A breakout bar that *opens* beyond the range cannot be filled at the
-    /// stale boundary. The legacy labeler entered at the range high (TP
-    /// immediately reachable → LONG); the executable entry is the bar's open,
-    /// far enough above TP that the bracket never fills before timeout → flat.
+    /// A close-confirmed breakout cannot fill at the confirming bar's open.
+    /// The next bar gaps higher; entering at the earlier price invents a win.
     #[test]
     fn gap_over_breakout_enters_at_open_not_stale_boundary() {
         let cfg = BreakoutLabelConfig::default();
         let n = 250;
         // Bars 0..49: tight consolidation around 100 (range 99.9–100.1,
-        // ATR ≈ 0.2). Bar 49 gaps open to 106 (well over range_h = 100.1) and
-        // then drifts sideways between the new TP and SL.
+        // ATR ≈ 0.2). Bar 49 confirms a breakout; bar 50 gaps open to 106
+        // then drifts sideways between the next-open bracket's TP and SL.
         let mut open = vec![100.0f32; n];
         let mut high = vec![100.1f32; n];
         let mut low = vec![99.9f32; n];
         let mut close = vec![100.0f32; n];
-        open[49] = 106.0;
-        high[49] = 106.2;
-        low[49] = 105.8;
-        close[49] = 106.0;
+        open[49] = 100.0;
+        high[49] = 101.2;
+        low[49] = 99.9;
+        close[49] = 101.0;
         for i in 50..n {
             open[i] = 106.0;
             high[i] = 106.2;
@@ -438,7 +449,7 @@ mod tests {
         high[49] = 102.0;
         low[49] = 99.9;
         close[49] = 101.5;
-        // Bar 50 touches both the TP and the SL of the bracket opened at 100.1.
+        // Entry bar 50 touches both TP and SL of the bracket opened at 100.
         high[50] = 102.5;
         low[50] = 99.0;
         close[50] = 100.0;

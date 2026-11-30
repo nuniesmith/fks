@@ -26,6 +26,7 @@
 //! ```
 
 pub mod history;
+mod journal;
 pub mod tracking;
 pub mod validation;
 
@@ -75,32 +76,16 @@ pub struct OrderManager {
     /// fires, the execution service independently refuses orders.
     order_gate: Option<Arc<dyn OrderGate>>,
 
-    /// Durable idempotency index: `client_order_id` → internal order ID for
-    /// every accepted order. A duplicate submission (client retry, network
-    /// replay, post-crash resend) resolves to the original order instead of
-    /// creating a second one.
-    client_order_index: Arc<RwLock<HashMap<String, String>>>,
+    /// Original intents, retained even after completed orders leave the cache.
+    client_order_index: RwLock<HashMap<String, Order>>,
+    /// Serializes submission, fills and cancellation; holds the session lease.
+    journal: tokio::sync::Mutex<journal::IntentJournal>,
 }
 
 impl OrderManager {
     /// Create a new order manager
     pub async fn new(questdb_host: String) -> Result<Self> {
-        let tracker = Arc::new(OrderTracker::new());
-        let validator = Arc::new(OrderValidator::new(ValidationConfig::default()));
-        let history = Arc::new(OrderHistory::new(&questdb_host).await?);
-
-        Ok(Self {
-            tracker,
-            validator,
-            history,
-            exchange_router: None,
-            position_tracker: Arc::new(PositionTracker::new()),
-            active_orders: Arc::new(RwLock::new(HashMap::new())),
-            completed_orders: Arc::new(RwLock::new(HashMap::new())),
-            max_completed_cache: 1000,
-            order_gate: None,
-            client_order_index: Arc::new(RwLock::new(HashMap::new())),
-        })
+        Self::with_config(questdb_host, ValidationConfig::default()).await
     }
 
     /// Create with custom validation config
@@ -108,9 +93,26 @@ impl OrderManager {
         questdb_host: String,
         validation_config: ValidationConfig,
     ) -> Result<Self> {
+        let path = std::env::var_os("EXECUTION_JOURNAL_PATH").ok_or_else(|| {
+            ExecutionError::Config(
+                "EXECUTION_JOURNAL_PATH must name a persistent, single-owner paper-session journal"
+                    .into(),
+            )
+        })?;
+        Self::with_journal(questdb_host, validation_config, std::path::Path::new(&path)).await
+    }
+
+    /// Start an isolated session. Existing intents require reconciliation, not
+    /// an automatic reset of the account. The journal is locked for our lifetime.
+    pub async fn with_journal(
+        questdb_host: String,
+        validation_config: ValidationConfig,
+        path: &std::path::Path,
+    ) -> Result<Self> {
         let tracker = Arc::new(OrderTracker::new());
         let validator = Arc::new(OrderValidator::new(validation_config));
         let history = Arc::new(OrderHistory::new(&questdb_host).await?);
+        let journal = journal::IntentJournal::open(path)?;
 
         Ok(Self {
             tracker,
@@ -122,7 +124,8 @@ impl OrderManager {
             completed_orders: Arc::new(RwLock::new(HashMap::new())),
             max_completed_cache: 1000,
             order_gate: None,
-            client_order_index: Arc::new(RwLock::new(HashMap::new())),
+            client_order_index: RwLock::new(HashMap::new()),
+            journal: tokio::sync::Mutex::new(journal),
         })
     }
 
@@ -143,11 +146,13 @@ impl OrderManager {
 
     /// Submit a new order
     pub async fn submit_order(&self, mut order: Order) -> Result<String> {
+        let mut journal = self.journal.lock().await;
         // ── Kill switch guard (defense-in-depth) ───────────────────────
         // Runs BEFORE validation, BEFORE any exchange I/O — a single atomic
         // load, negligible latency. Extracted to `evaluate_order_gate` so the
         // invariant is unit-tested without QuestDB/Redis.
         evaluate_order_gate(self.order_gate.as_ref(), &order)?;
+        journal.ensure_ready()?;
 
         info!(
             order_id = %order.id,
@@ -157,48 +162,52 @@ impl OrderManager {
             "Submitting order"
         );
 
-        // ── Durable idempotency: resolve duplicate submissions ───────────
-        // A client_order_id is the stable identity across retries and
-        // restarts. An order that was already accepted (in memory, or
-        // persisted as an intent before any exchange I/O) resolves to the
-        // original — a resend must never create a second order.
-        if let Some(client_order_id) = order.client_order_id.clone() {
-            if let Some(existing) = self.client_order_index.read().get(&client_order_id) {
-                warn!(
-                    client_order_id = %client_order_id,
-                    existing_order_id = %existing,
-                    "Duplicate submission: client_order_id already known — returning existing order"
-                );
-                return Ok(existing.clone());
-            }
-            match self
-                .history
-                .find_order_id_by_client_order_id(&client_order_id)
-                .await
+        let client_id = order
+            .client_order_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| ExecutionError::Validation("client_order_id is required".into()))?;
+        if let Some(original) = self.client_order_index.read().get(client_id) {
+            if original.symbol != order.symbol
+                || original.exchange != order.exchange
+                || original.side != order.side
+                || original.order_type != order.order_type
+                || original.quantity != order.quantity
+                || original.price != order.price
+                || original.stop_price != order.stop_price
+                || original.reduce_only != order.reduce_only
+                || original.time_in_force != order.time_in_force
+                || original.strategy != order.strategy
+                || original.signal_id != order.signal_id
+                || original.metadata != order.metadata
             {
-                Ok(Some(existing)) => {
-                    warn!(
-                        client_order_id = %client_order_id,
-                        existing_order_id = %existing,
-                        "Duplicate submission found in persisted history (restart recovery) — returning existing order"
-                    );
-                    self.client_order_index
-                        .write()
-                        .insert(client_order_id, existing.clone());
-                    return Ok(existing.clone());
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    // Fail closed: without a uniqueness verdict, submitting
-                    // could duplicate an order that already reached the venue.
-                    error!(
-                        client_order_id = %client_order_id,
-                        error = %e,
-                        "Cannot verify client_order_id uniqueness — refusing to submit"
-                    );
-                    return Err(e);
-                }
+                return Err(ExecutionError::Validation(
+                    "client_order_id reused for a different intent".into(),
+                ));
             }
+            let current = self.get_order(&original.id)?;
+            return match current.status {
+                OrderStatusEnum::Submitted
+                | OrderStatusEnum::PartiallyFilled
+                | OrderStatusEnum::Filled => Ok(current.id),
+                _ => Err(ExecutionError::InvalidOrderState(format!(
+                    "original order is {:?}; do not resubmit",
+                    current.status
+                ))),
+            };
+        }
+
+        let router = self
+            .exchange_router
+            .as_ref()
+            .ok_or_else(|| ExecutionError::NoBackend("no execution backend configured".into()))?;
+        // Never silently route an explicit venue to another venue.
+        router.get_exchange(&order.exchange).await?;
+        if order.reduce_only && (order.exchange != "paper" || router.paper().await.is_none()) {
+            return Err(ExecutionError::Validation(
+                "reduce-only requires a backend with native enforcement; only paper is qualified"
+                    .into(),
+            ));
         }
 
         // Pre-trade validation
@@ -209,6 +218,7 @@ impl OrderManager {
                 reasons = ?validation_result.rejection_reasons,
                 "Order validation failed"
             );
+            self.tracker.add_order(&order)?;
             order.status = OrderStatusEnum::Rejected;
             self.tracker.transition(
                 &order.id,
@@ -242,11 +252,13 @@ impl OrderManager {
         // Track order
         self.tracker.add_order(&order)?;
 
-        if let Some(client_order_id) = &order.client_order_id {
-            self.client_order_index
-                .write()
-                .insert(client_order_id.clone(), order.id.clone());
-        }
+        journal.record(&order)?;
+        // Keep the session blocked across every await until the outcome is
+        // accounted for. Dropping a cancelled submission must not reopen it.
+        journal.block();
+        self.client_order_index
+            .write()
+            .insert(client_id.to_string(), order.clone());
 
         // Add to active orders
         {
@@ -276,101 +288,83 @@ impl OrderManager {
             return Err(e);
         }
 
-        // Submit to exchange if router is available
-        if let Some(router) = &self.exchange_router {
-            match router.place_order(&order).await {
-                Ok((_exchange_name, exchange_order_id)) => {
-                    order.exchange_order_id = Some(exchange_order_id.clone());
-                    order.status = OrderStatusEnum::Submitted;
+        // The backend was checked before claiming the intent.
+        match router.place_order(&order).await {
+            Ok((_exchange_name, exchange_order_id)) => {
+                order.exchange_order_id = Some(exchange_order_id.clone());
+                order.status = OrderStatusEnum::Submitted;
 
-                    self.tracker.transition(
-                        &order.id,
-                        OrderStatusEnum::New,
-                        OrderStatusEnum::Submitted,
-                        Some(format!("Exchange order ID: {}", exchange_order_id)),
-                    )?;
+                self.tracker.transition(
+                    &order.id,
+                    OrderStatusEnum::New,
+                    OrderStatusEnum::Submitted,
+                    Some(format!("Exchange order ID: {}", exchange_order_id)),
+                )?;
 
-                    // Update active orders
-                    {
-                        let mut active = self.active_orders.write();
-                        active.insert(order.id.clone(), order.clone());
-                    }
-
-                    info!(
-                        order_id = %order.id,
-                        exchange_order_id = %exchange_order_id,
-                        "Order submitted to exchange"
-                    );
-
-                    // ── Paper backend: inject the simulated fill ────────
-                    // The paper venue fills market orders at placement time;
-                    // routing that fill through `handle_fill` (positions,
-                    // history, state transitions) is what makes a paper run
-                    // exercise the same lifecycle as a live one.
-                    if let Some(paper) = router.paper().await
-                        && let Some(fill) = paper.take_fill(&exchange_order_id)
-                    {
-                        if let Err(e) = self.handle_fill(&order.id, fill).await {
-                            error!(
-                                order_id = %order.id,
-                                error = %e,
-                                "Paper fill rejected by fill handler"
-                            );
-                        }
-                    }
+                // Update active orders
+                {
+                    let mut active = self.active_orders.write();
+                    active.insert(order.id.clone(), order.clone());
                 }
-                Err(e) => {
-                    error!(
-                        order_id = %order.id,
-                        error = %e,
-                        "Failed to submit order to exchange"
-                    );
-                    order.status = OrderStatusEnum::Rejected;
-                    self.tracker.transition(
-                        &order.id,
-                        OrderStatusEnum::New,
-                        OrderStatusEnum::Rejected,
-                        Some(format!("Exchange error: {}", e)),
-                    )?;
 
-                    // Move to completed
-                    self.move_to_completed(&order);
+                info!(
+                    order_id = %order.id,
+                    exchange_order_id = %exchange_order_id,
+                    "Order submitted to exchange"
+                );
 
+                // ── Paper backend: inject the simulated fill ────────
+                // The paper venue fills market orders at placement time;
+                // routing that fill through `handle_fill` (positions,
+                // history, state transitions) is what makes a paper run
+                // exercise the same lifecycle as a live one.
+                // Persist Submitted before a synchronous fill writes Filled.
+                if let Err(e) = self.history.record_order(&order).await {
+                    journal.block();
                     return Err(e);
                 }
+                if let Some(paper) = router.paper().await
+                    && let Some(fill) = paper.take_fill(&exchange_order_id)
+                {
+                    if let Err(e) = self.handle_fill_inner(&order.id, fill).await {
+                        journal.block();
+                        return Err(e);
+                    }
+                }
             }
-        } else {
-            // ── No execution backend: refuse, never fake success ────────
-            // An order accepted into a lifecycle that cannot fill it is a
-            // lie: the caller believes an order exists that does not.
-            error!(
-                order_id = %order.id,
-                "No execution backend configured — rejecting order"
-            );
-            order.status = OrderStatusEnum::Rejected;
-            self.tracker.transition(
-                &order.id,
-                OrderStatusEnum::New,
-                OrderStatusEnum::Rejected,
-                Some("No execution backend configured".to_string()),
-            )?;
-            self.move_to_completed(&order);
-            self.history.record_order(&order).await?;
-            return Err(ExecutionError::NoBackend(
-                "no exchange router is configured; set EXECUTION_BACKEND=paper (or wire a live \
-                 venue) before submitting orders"
-                    .to_string(),
-            ));
+            Err(e) => {
+                error!(
+                    order_id = %order.id,
+                    error = %e,
+                    "Failed to submit order to exchange"
+                );
+                order.status = OrderStatusEnum::Rejected;
+                self.tracker.transition(
+                    &order.id,
+                    OrderStatusEnum::New,
+                    OrderStatusEnum::Rejected,
+                    Some(format!("Exchange error: {}", e)),
+                )?;
+
+                // Move to completed
+                self.move_to_completed(&order);
+                self.history.record_order(&order).await?;
+                // The qualified paper venue rejects atomically, before
+                // mutating its account. Other venue failures can be ambiguous.
+                if order.exchange == "paper" && router.paper().await.is_some() {
+                    journal.complete();
+                }
+                return Err(e);
+            }
         }
 
-        // Persist to history
-        self.history.record_order(&order).await?;
-
+        journal.complete();
         Ok(order.id.clone())
     }
 
     /// Cancel an order
     pub async fn cancel_order(&self, order_id: &str) -> Result<()> {
+        let mut journal = self.journal.lock().await;
         info!(order_id = %order_id, "Cancelling order");
 
         // Get order from active orders
@@ -395,6 +389,10 @@ impl OrderManager {
             )));
         }
 
+        // Cancellation or a dropped future must not reopen a session whose
+        // venue outcome is unknown. Cancels remain available when blocked.
+        let was_ready = journal.ensure_ready().is_ok();
+        journal.block();
         // Transition to pending cancel
         self.tracker.transition(
             order_id,
@@ -431,11 +429,25 @@ impl OrderManager {
 
         info!(order_id = %order_id, "Order cancelled successfully");
 
+        if was_ready {
+            journal.complete();
+        }
         Ok(())
     }
 
     /// Handle a fill for an order
     pub async fn handle_fill(&self, order_id: &str, fill: Fill) -> Result<()> {
+        let mut journal = self.journal.lock().await;
+        let was_ready = journal.ensure_ready().is_ok();
+        journal.block();
+        let result = self.handle_fill_inner(order_id, fill).await;
+        if was_ready && result.is_ok() {
+            journal.complete();
+        }
+        result
+    }
+
+    async fn handle_fill_inner(&self, order_id: &str, fill: Fill) -> Result<()> {
         info!(
             order_id = %order_id,
             fill_id = %fill.id,
@@ -444,23 +456,39 @@ impl OrderManager {
             "Processing fill"
         );
 
-        // Get order
-        let mut order = {
-            let active = self.active_orders.read();
-            active
-                .get(order_id)
-                .ok_or_else(|| ExecutionError::OrderNotFound(order_id.to_string()))?
-                .clone()
-        };
+        let mut order = self.get_order(order_id)?;
+        if let Some(existing) = order.fills.iter().find(|existing| existing.id == fill.id) {
+            if existing.order_id == fill.order_id
+                && existing.side == fill.side
+                && existing.quantity == fill.quantity
+                && existing.price == fill.price
+                && existing.fee == fill.fee
+                && existing.fee_currency == fill.fee_currency
+            {
+                return Ok(());
+            }
+            return Err(ExecutionError::Validation(
+                "fill ID reused with different contents".into(),
+            ));
+        }
 
+        if fill.order_id != order.id
+            || fill.side != order.side
+            || fill.quantity <= Decimal::ZERO
+            || fill.price <= Decimal::ZERO
+            || fill.quantity > order.remaining_quantity
+        {
+            return Err(ExecutionError::Validation(
+                "fill does not match the order or remaining quantity".into(),
+            ));
+        }
         let old_status = order.status;
 
         // Add fill to order
         order.add_fill(fill.clone());
 
         // Update position tracker
-        if let Err(e) = self
-            .position_tracker
+        self.position_tracker
             .apply_fill(
                 &order.exchange,
                 order.symbol.clone(),
@@ -468,14 +496,7 @@ impl OrderManager {
                 fill.quantity,
                 fill.price,
             )
-            .await
-        {
-            warn!(
-                order_id = %order_id,
-                error = %e,
-                "Failed to update position tracker"
-            );
-        }
+            .await?;
 
         // Determine new status
         let new_status = order.status;
@@ -540,6 +561,15 @@ impl OrderManager {
     /// Get all positions across all exchanges
     pub async fn get_all_positions(&self) -> Vec<Position> {
         self.position_tracker.get_all_positions().await
+    }
+
+    /// Query actual venue collateral, never infer cash from position notional.
+    pub async fn get_balance(&self, exchange: &str) -> Result<crate::exchanges::Balance> {
+        let router = self
+            .exchange_router
+            .as_ref()
+            .ok_or_else(|| ExecutionError::NoBackend("no execution backend configured".into()))?;
+        router.get_exchange(exchange).await?.get_balance().await
     }
 
     /// Get positions for a specific exchange
@@ -833,18 +863,213 @@ fn evaluate_order_gate(gate: Option<&Arc<dyn OrderGate>>, order: &Order) -> Resu
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_order_manager_creation() {
-        // Use a test QuestDB host (won't actually connect in this test)
-        let _result = OrderManager::new("localhost:9009".to_string()).await;
-        // We expect this to fail if QuestDB is not running, which is fine for this test
-        // Just verifying the construction logic
+    // A disposable TCP sink exercises the actual ILP writes, without claiming
+    // to test a QuestDB commit acknowledgment (the TCP protocol has none).
+    async fn session() -> (
+        OrderManager,
+        Arc<crate::exchanges::paper::PaperExchange>,
+        std::path::PathBuf,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let sink = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+                });
+            }
+        });
+        let path = std::env::temp_dir().join(format!("janus-journal-{}", uuid::Uuid::new_v4()));
+        let config = ValidationConfig {
+            min_order_interval_ms: 0,
+            ..ValidationConfig::default()
+        };
+        let mut manager = OrderManager::with_journal(host, config, &path)
+            .await
+            .unwrap();
+        let paper = Arc::new(crate::exchanges::paper::PaperExchange::new(
+            Default::default(),
+        ));
+        let mut router = ExchangeRouter::new();
+        router.add_paper_exchange("paper", paper.clone()).await;
+        manager.set_exchange_router(Arc::new(router));
+        (manager, paper, path, sink)
     }
 
     #[tokio::test]
     async fn test_order_lifecycle() {
-        // This would require a running QuestDB instance
-        // For now, we test the in-memory parts
+        use crate::exchanges::Exchange;
+        use fks_proto::execution::{
+            GetAccountRequest, SubmitSignalRequest, execution_service_server::ExecutionService,
+        };
+        use tonic::Request;
+        let (manager, paper, path, sink) = session().await;
+        assert!(
+            journal::IntentJournal::open(&path).is_err(),
+            "even an empty session has exactly one owner"
+        );
+        let manager = Arc::new(manager);
+        let service = crate::api::grpc::ExecutionServiceImpl::new(manager.clone());
+        let account = service
+            .get_account(Request::new(GetAccountRequest::default()))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(account.balance, 100_000.0);
+        let mut order = gate_test_order();
+        order.exchange = "paper".into();
+        order.order_type = crate::types::OrderTypeEnum::Market;
+        order.client_order_id = Some("lifecycle-intent".into());
+        order.price = Some(Decimal::from(100));
+        let request = SubmitSignalRequest {
+            signal_id: order.signal_id.clone(),
+            symbol: order.symbol.clone(),
+            exchange: "paper".into(),
+            side: fks_proto::common::Side::Buy as i32,
+            order_type: fks_proto::common::OrderType::Market as i32,
+            quantity: 1.0,
+            price: Some(100.0),
+            client_order_id: order.client_order_id.clone(),
+            ..Default::default()
+        };
+        // Retry through the public service: each attempt creates a different
+        // internal order ID, but both must return the single venue fill.
+        let (first, second) = tokio::join!(
+            service.submit_signal(Request::new(request.clone())),
+            service.submit_signal(Request::new(request))
+        );
+        let first = first.unwrap().into_inner();
+        let second = second.unwrap().into_inner();
+        let id = first.internal_order_id;
+        assert_eq!(second.internal_order_id, id);
+        assert_eq!(first.order_id, second.order_id);
+        assert_eq!(
+            first.status,
+            fks_proto::execution::OrderStatus::Filled as i32
+        );
+        let filled = manager.get_order(&id).unwrap();
+        assert_eq!(filled.status, OrderStatusEnum::Filled);
+        assert!(
+            filled
+                .exchange_order_id
+                .as_ref()
+                .unwrap()
+                .starts_with("paper-")
+        );
+        assert_eq!(filled.fills.len(), 1);
+        let account = service
+            .get_account(Request::new(GetAccountRequest::default()))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!((account.balance - 99_999.899_98).abs() < 1e-8);
+        manager
+            .handle_fill(&id, filled.fills[0].clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            manager.get_position("paper", "BTCUSD").await.size,
+            Decimal::ONE
+        );
+        assert_eq!(
+            paper.get_positions(None).await.unwrap()[0].quantity,
+            Decimal::ONE
+        );
+        let recorded: Order =
+            serde_json::from_str(std::fs::read_to_string(&path).unwrap().trim()).unwrap();
+        assert_eq!(recorded.client_order_id, order.client_order_id);
+        let mut conflict = order.clone();
+        conflict.price = Some(Decimal::from(110));
+        assert!(manager.submit_order(conflict).await.is_err());
+        assert!(
+            journal::IntentJournal::open(&path).is_err(),
+            "second owner must not acquire the session"
+        );
+        let mut close = order;
+        close.id = uuid::Uuid::new_v4().to_string();
+        close.client_order_id = Some("close-intent".into());
+        close.side = crate::types::OrderSide::Sell;
+        close.reduce_only = true;
+        manager.submit_order(close).await.unwrap();
+        assert_eq!(
+            manager.get_position("paper", "BTCUSD").await.size,
+            Decimal::ZERO
+        );
+        assert!(paper.get_positions(None).await.unwrap().is_empty());
+        let mut resting = gate_test_order();
+        resting.id = uuid::Uuid::new_v4().to_string();
+        resting.exchange = "paper".into();
+        resting.client_order_id = Some("cancel-intent".into());
+        let resting_id = manager.submit_order(resting.clone()).await.unwrap();
+        manager.cancel_order(&resting_id).await.unwrap();
+        assert_eq!(
+            manager.get_order(&resting_id).unwrap().status,
+            OrderStatusEnum::Cancelled
+        );
+        assert!(
+            manager.submit_order(resting.clone()).await.is_err(),
+            "cancelled intent cannot be resurrected"
+        );
+        resting.id = uuid::Uuid::new_v4().to_string();
+        resting.client_order_id = Some("new-limit-intent".into());
+        manager.submit_order(resting).await.unwrap();
+        drop(service);
+        drop(manager);
+        assert!(
+            journal::IntentJournal::open(&path).is_err(),
+            "restart must not silently reset an account with prior intents"
+        );
+        std::fs::remove_file(path).unwrap();
+        sink.abort();
+    }
+
+    #[tokio::test]
+    async fn submission_refuses_missing_backend_and_rejected_retry() {
+        let (mut manager, _paper, path, sink) = session().await;
+        let mut order = gate_test_order();
+        order.exchange = "paper".into();
+        order.client_order_id = Some("rejected-intent".into());
+        let router = manager.exchange_router.take();
+        assert!(matches!(
+            manager.submit_order(order.clone()).await,
+            Err(ExecutionError::NoBackend(_))
+        ));
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        manager.exchange_router = router;
+        order.order_type = crate::types::OrderTypeEnum::StopMarket;
+        order.stop_price = Some(Decimal::from(50000));
+        assert!(manager.submit_order(order.clone()).await.is_err());
+        assert!(manager.submit_order(order).await.is_err());
+        drop(manager);
+        std::fs::remove_file(path).unwrap();
+        sink.abort();
+    }
+
+    #[tokio::test]
+    async fn audit_failure_prevents_venue_submission() {
+        use crate::exchanges::Exchange;
+        let (manager, paper, path, sink) = session().await;
+        sink.abort();
+        let _ = sink.await; // close the listener before attempting persistence
+        let mut order = gate_test_order();
+        order.exchange = "paper".into();
+        order.client_order_id = Some("audit-failure".into());
+        order.order_type = crate::types::OrderTypeEnum::Market;
+        order.price = Some(Decimal::from(100));
+        assert!(matches!(
+            manager.submit_order(order.clone()).await,
+            Err(ExecutionError::Storage(_))
+        ));
+        assert!(manager.submit_order(order).await.is_err());
+        assert!(paper.get_positions(None).await.unwrap().is_empty());
+        assert_eq!(
+            paper.get_balance().await.unwrap().total,
+            Decimal::from(100_000)
+        );
+        assert!(std::fs::metadata(&path).unwrap().len() > 0);
+        drop(manager);
+        std::fs::remove_file(path).unwrap();
     }
 
     fn gate_test_order() -> Order {

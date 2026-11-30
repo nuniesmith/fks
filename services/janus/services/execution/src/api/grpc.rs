@@ -193,6 +193,10 @@ impl ExecutionService for ExecutionServiceImpl {
         // Submit order
         match self.order_manager.submit_order(order.clone()).await {
             Ok(order_id) => {
+                let order = self
+                    .order_manager
+                    .get_order(&order_id)
+                    .map_err(|e| e.to_grpc_status())?;
                 let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
                 histograms.record_order_placement("grpc", duration_ms);
                 histograms.record_api_call("grpc_submit_signal", duration_ms);
@@ -207,7 +211,7 @@ impl ExecutionService for ExecutionServiceImpl {
                         internal_order_id: order_id.clone(),
                         symbol: order.symbol.clone(),
                         old_status: OrderStatus::New as i32,
-                        new_status: OrderStatus::Submitted as i32,
+                        new_status: order_status_to_proto(order.status) as i32,
                         message: "Order submitted".to_string(),
                     })),
                 };
@@ -219,7 +223,7 @@ impl ExecutionService for ExecutionServiceImpl {
                     internal_order_id: order_id,
                     message: "Order submitted successfully".to_string(),
                     timestamp: Utc::now().timestamp_millis(),
-                    status: OrderStatus::Submitted as i32,
+                    status: order_status_to_proto(order.status) as i32,
                 }))
             }
             Err(e) => {
@@ -469,57 +473,28 @@ impl ExecutionService for ExecutionServiceImpl {
 
         debug!(exchange = ?req.exchange, "Getting account information");
 
-        // Get all positions to calculate account-level metrics
-        let all_positions = self.order_manager.get_all_positions().await;
-
-        // Filter by exchange if specified
-        let filtered_positions: Vec<crate::positions::Position> = match &req.exchange {
-            Some(exchange) if !exchange.is_empty() => all_positions
-                .into_iter()
-                .filter(|pos| pos.exchange == *exchange)
-                .collect(),
-            _ => all_positions,
-        };
-
-        // Calculate aggregated metrics
-        let mut total_unrealized_pnl = Decimal::ZERO;
-        let mut total_realized_pnl = Decimal::ZERO;
-        let mut total_margin_used = Decimal::ZERO;
-        let mut balances_by_exchange: HashMap<String, f64> = HashMap::new();
-
-        for pos in &filtered_positions {
-            total_unrealized_pnl += pos.unrealized_pnl;
-            total_realized_pnl += pos.realized_pnl;
-            total_margin_used += pos.initial_margin;
-
-            // Track position value by exchange
-            let entry = balances_by_exchange
-                .entry(pos.exchange.clone())
-                .or_insert(0.0);
-            *entry += decimal_to_f64(pos.position_value);
-        }
-
-        // Get total balance from order manager (this would come from exchange APIs in production)
-        // For now, estimate based on position values and PnL
-        let total_position_value: Decimal =
-            filtered_positions.iter().map(|p| p.position_value).sum();
-
-        // Estimate balance (in production, this comes from exchange balance queries)
-        let estimated_balance = total_position_value + total_unrealized_pnl + total_realized_pnl;
-        let available_balance = estimated_balance - total_margin_used;
-
-        info!(
-            "Account info: balance={:.2}, available={:.2}, margin={:.2}, unrealized_pnl={:.2}",
-            decimal_to_f64(estimated_balance),
-            decimal_to_f64(available_balance),
-            decimal_to_f64(total_margin_used),
-            decimal_to_f64(total_unrealized_pnl)
-        );
+        // The runnable binary owns one paper account. Explicit venue requests
+        // query that venue; never sum unlike quote currencies or invent cash.
+        let exchange = req
+            .exchange
+            .as_deref()
+            .filter(|e| !e.is_empty())
+            .unwrap_or("paper");
+        let balance = self
+            .order_manager
+            .get_balance(exchange)
+            .await
+            .map_err(|e| e.to_grpc_status())?;
+        let positions = self.order_manager.get_positions_by_exchange(exchange).await;
+        let total_unrealized_pnl: Decimal = positions.iter().map(|p| p.unrealized_pnl).sum();
+        let total_realized_pnl: Decimal = positions.iter().map(|p| p.realized_pnl).sum();
+        let balances_by_exchange =
+            HashMap::from([(exchange.to_string(), decimal_to_f64(balance.total))]);
 
         Ok(Response::new(GetAccountResponse {
-            balance: decimal_to_f64(estimated_balance),
-            available_balance: decimal_to_f64(available_balance),
-            margin_used: decimal_to_f64(total_margin_used),
+            balance: decimal_to_f64(balance.total),
+            available_balance: decimal_to_f64(balance.available),
+            margin_used: decimal_to_f64(balance.used),
             unrealized_pnl: decimal_to_f64(total_unrealized_pnl),
             realized_pnl: decimal_to_f64(total_realized_pnl),
             balances_by_exchange,

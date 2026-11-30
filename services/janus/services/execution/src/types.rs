@@ -62,6 +62,7 @@ pub struct Order {
     /// position and must never open or increase exposure. Enforced by the
     /// order manager against tracked positions (and by venues that support
     /// it natively) before submission.
+    #[serde(default)]
     pub reduce_only: bool,
 
     /// Execution strategy

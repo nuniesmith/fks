@@ -145,6 +145,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             match backend.as_str() {
                 "paper" => {
                     let paper = janus_execution::PaperExchange::from_env();
+                    paper.validate()?;
                     let mut router = janus_execution::ExchangeRouter::new();
                     router.add_paper_exchange("paper", Arc::new(paper)).await;
                     mgr.set_exchange_router(Arc::new(router));
@@ -167,9 +168,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::new(mgr)
         }
         Err(e) => {
-            warn!("Failed to initialize order manager with QuestDB: {}", e);
-            warn!("Service will continue but order persistence may be unavailable");
-            // In production, you might want to fail here, but for development we continue
+            warn!(
+                "Order manager initialization failed; execution will not start: {}",
+                e
+            );
             return Err(e.into());
         }
     };

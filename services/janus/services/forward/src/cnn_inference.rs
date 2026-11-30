@@ -49,8 +49,7 @@ pub struct CnnConfig {
     /// approved symbol would let one asset's model vote on every symbol, so
     /// `CnnInference::new` disables CNN entirely in that case (fail-closed).
     pub approved_symbol: Option<String>,
-    /// `CNN_APPROVED_INTERVAL` — optional interval binding (e.g. `15m`).
-    /// When set, votes are restricted to that interval as well.
+    /// `CNN_APPROVED_INTERVAL` — required interval binding (e.g. `15m`).
     pub approved_interval: Option<String>,
 }
 
@@ -118,10 +117,20 @@ impl CnnInference {
         // single asset's model vote on every symbol in the universe, so that
         // misconfiguration disables CNN inference entirely.
         let mut config = config;
-        if config.enabled && config.approved_symbol.is_none() {
+        if config.enabled
+            && (config
+                .approved_symbol
+                .as_ref()
+                .is_none_or(|s| s.trim().is_empty())
+                || config
+                    .approved_interval
+                    .as_ref()
+                    .is_none_or(|s| s.trim().is_empty())
+                || !config.confidence_threshold.is_finite()
+                || !(0.0..=1.0).contains(&config.confidence_threshold))
+        {
             warn!(
-                "CNN inference enabled without CNN_APPROVED_SYMBOL — disabled (a per-asset \
-                 checkpoint must be bound to its symbol before its votes may enter consensus)"
+                "CNN inference requires approved symbol, interval, and a finite confidence threshold in [0, 1] — disabled"
             );
             config.enabled = false;
         }
@@ -234,6 +243,8 @@ impl CnnInference {
         state: LiveState,
     ) -> Option<(janus_core::SignalType, f64, String)> {
         // Asset-scope binding (fail-closed).
+        self.config.approved_symbol.as_ref()?;
+        self.config.approved_interval.as_ref()?;
         if let Some(approved) = self.config.approved_symbol.as_deref() {
             if approved != symbol {
                 warn!(
@@ -355,23 +366,30 @@ mod tests {
     }
 
     fn active(threshold: f64) -> CnnInference {
+        active_scoped(threshold, "BTCUSD", "15m")
+    }
+
+    // A deterministic directional checkpoint makes rejection tests meaningful:
+    // it must produce a Buy for an approved request before testing refusals.
+    fn directional_model(config: PerAssetCnnConfig) -> PerAssetCnn<CpuBackend> {
         let device = <CpuBackend as Backend>::Device::default();
-        let model = PerAssetCnn::<CpuBackend>::new(PerAssetCnnConfig::default(), &device);
-        CnnInference {
-            config: CnnConfig {
-                enabled: true,
-                confidence_threshold: threshold,
-                ..CnnConfig::default()
-            },
-            model: Some(model),
-            window: PerAssetCnnConfig::default().window,
+        let mut model = PerAssetCnn::<CpuBackend>::new(config, &device);
+        let mut weights = model.extract_weights();
+        for tensor in &mut weights {
+            if tensor.name == "head.fc2.weight" || tensor.name == "head.fc2.bias" {
+                tensor.data.fill(0.0);
+            }
+            if tensor.name == "head.fc2.bias" {
+                tensor.data[1] = 10.0;
+            }
         }
+        model.apply_weights(&weights, &device);
+        model
     }
 
     /// An active CNN bound to a specific asset scope.
     fn active_scoped(threshold: f64, symbol: &str, interval: &str) -> CnnInference {
-        let device = <CpuBackend as Backend>::Device::default();
-        let model = PerAssetCnn::<CpuBackend>::new(PerAssetCnnConfig::default(), &device);
+        let model = directional_model(PerAssetCnnConfig::default());
         CnnInference {
             config: CnnConfig {
                 enabled: true,
@@ -414,20 +432,16 @@ mod tests {
     fn consensus_vote_active_returns_tagged_tuple() {
         let cnn = active(0.0);
         let mut buf = CandleBuffer::for_window(60);
-        let (o, h, l, c, v) = synth(140);
+        let (o, h, l, c, v) = synth(feat::min_rows(cnn.window()));
         for i in 0..o.len() {
             buf.push(o[i], h[i], l[i], c[i], v[i]);
         }
-        if let Some((sig, conf, src)) =
-            cnn.consensus_vote("BTCUSD", "15m", &buf, LiveState::default())
-        {
-            assert_eq!(src, "per_asset_cnn");
-            assert!((0.0..=1.0).contains(&conf));
-            assert!(matches!(
-                sig,
-                janus_core::SignalType::Buy | janus_core::SignalType::Sell
-            ));
-        }
+        let (sig, conf, src) = cnn
+            .consensus_vote("BTCUSD", "15m", &buf, LiveState::default())
+            .expect("approved model must vote");
+        assert_eq!(src, "per_asset_cnn");
+        assert!((0.0..=1.0).contains(&conf));
+        assert_eq!(sig, janus_core::SignalType::Buy);
     }
 
     /// Asset-scope binding (fail-closed): a checkpoint bound to BTCUSD/15m
@@ -437,7 +451,7 @@ mod tests {
     fn consensus_vote_refuses_out_of_scope_symbol_and_interval() {
         let cnn = active_scoped(0.0, "BTCUSD", "15m");
         let mut buf = CandleBuffer::for_window(60);
-        let (o, h, l, c, v) = synth(140);
+        let (o, h, l, c, v) = synth(feat::min_rows(cnn.window()));
         for i in 0..o.len() {
             buf.push(o[i], h[i], l[i], c[i], v[i]);
         }
@@ -451,13 +465,11 @@ mod tests {
                 .is_none(),
             "another interval must never receive this checkpoint's vote"
         );
-        // In-scope request behaves like the unscoped model (no scope refusal).
-        if let Some((_, conf, src)) =
-            cnn.consensus_vote("BTCUSD", "15m", &buf, LiveState::default())
-        {
-            assert_eq!(src, "per_asset_cnn");
-            assert!((0.0..=1.0).contains(&conf));
-        }
+        let (_, conf, src) = cnn
+            .consensus_vote("BTCUSD", "15m", &buf, LiveState::default())
+            .expect("approved model must vote");
+        assert_eq!(src, "per_asset_cnn");
+        assert!((0.0..=1.0).contains(&conf));
     }
 
     /// Enabling CNN without CNN_APPROVED_SYMBOL must disable inference
@@ -488,11 +500,12 @@ mod tests {
     fn active_model_vote_is_bounded_and_actionable() {
         let cnn = active(0.0); // threshold 0 → vote whenever class is long/short
         assert!(cnn.is_active());
-        let (o, h, l, c, v) = synth(120);
-        if let Some((sig, conf)) = cnn.vote(&o, &h, &l, &c, &v, LiveState::default()) {
-            assert!((0.0..=1.0).contains(&conf));
-            assert!(matches!(sig, SignalType::Buy | SignalType::Sell));
-        }
+        let (o, h, l, c, v) = synth(feat::min_rows(cnn.window()));
+        let (sig, conf) = cnn
+            .vote(&o, &h, &l, &c, &v, LiveState::default())
+            .expect("directional model must vote");
+        assert!((0.0..=1.0).contains(&conf));
+        assert_eq!(sig, SignalType::Buy);
         // too few bars → None (never panics)
         assert!(
             cnn.vote(
@@ -510,7 +523,7 @@ mod tests {
     #[test]
     fn threshold_above_one_suppresses_vote() {
         let cnn = active(1.01);
-        let (o, h, l, c, v) = synth(120);
+        let (o, h, l, c, v) = synth(feat::min_rows(cnn.window()));
         assert!(cnn.vote(&o, &h, &l, &c, &v, LiveState::default()).is_none());
     }
 
@@ -519,6 +532,8 @@ mod tests {
         let cnn = CnnInference::new(CnnConfig {
             enabled: true,
             checkpoint: PathBuf::from("/nonexistent/per_asset_cnn.bin"),
+            approved_symbol: Some("BTCUSD".into()),
+            approved_interval: Some("15m".into()),
             ..CnnConfig::default()
         });
         assert!(
@@ -533,13 +548,12 @@ mod tests {
     /// is exactly the failure mode this guards against.
     #[test]
     fn effective_window_comes_from_checkpoint_not_default() {
-        let device = <CpuBackend as Backend>::Device::default();
         let window = 40usize; // ≠ DEFAULT_WINDOW (60)
         let cfg = PerAssetCnnConfig {
             window,
             ..PerAssetCnnConfig::default()
         };
-        let model = PerAssetCnn::<CpuBackend>::new(cfg, &device);
+        let model = directional_model(cfg);
         let dir =
             std::env::temp_dir().join(format!("janus-cnn-window-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -552,10 +566,14 @@ mod tests {
             // Scope binding is orthogonal to the window-under-test; a bound
             // symbol is required for CNN to be active at all.
             approved_symbol: Some("TESTUSD".to_string()),
+            approved_interval: Some("15m".to_string()),
             ..CnnConfig::default()
         });
         assert!(cnn.is_active());
         assert_eq!(cnn.window(), window, "window must come from the checkpoint");
+        let mut missing_interval = cnn.config.clone();
+        missing_interval.approved_interval = None;
+        assert!(!CnnInference::new(missing_interval).is_active());
         // The companion buffer is sized for that window, and a vote over a
         // checkpoint-sized buffer succeeds end to end.
         let mut buf = cnn.candle_buffer();
@@ -563,15 +581,11 @@ mod tests {
         for i in 0..o.len() {
             buf.push(o[i], h[i], l[i], c[i], v[i]);
         }
-        if let Some((sig, conf, _src)) =
-            cnn.consensus_vote("BTCUSD", "15m", &buf, LiveState::default())
-        {
-            assert!((0.0..=1.0).contains(&conf));
-            assert!(matches!(
-                sig,
-                janus_core::SignalType::Buy | janus_core::SignalType::Sell
-            ));
-        }
+        let (sig, conf, _src) = cnn
+            .consensus_vote("TESTUSD", "15m", &buf, LiveState::default())
+            .expect("loaded checkpoint must vote at its configured window");
+        assert!((0.0..=1.0).contains(&conf));
+        assert_eq!(sig, janus_core::SignalType::Buy);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Prepare the FKS monorepo for Amp's reusable orb snapshot.
+# Installs: native build deps + protoc, Rust (pinned) with rustfmt/Clippy, the
+# locked Cargo dependencies of every workspace, web/ npm deps, and Python venvs
+# for mcp/ and the spawner's Python bots.
+# On demand only (too heavy for every orb): JDK 21 + Android SDK for mobile/,
+# Playwright browsers, Docker images, CUDA. Never starts services or trading.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+SECONDS=0
+step() { printf '[setup +%ss] %s\n' "$SECONDS" "$*"; }
+
+step 'Checking native build dependencies'
+packages=(build-essential ca-certificates curl clang libclang-dev cmake libssl-dev pkg-config protobuf-compiler shellcheck)
+missing=()
+for package in "${packages[@]}"; do
+    if [[ "$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)" != 'install ok installed' ]]; then
+        missing+=("$package")
+    fi
+done
+if ((${#missing[@]})); then
+    sudo -n apt-get update -qq
+    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
+fi
+
+# The Docker base image's pin is the source of truth (it builds janus/spawner).
+rust_version=$(sed -n 's/^ARG RUST_VERSION=//p' infrastructure/docker/base/rust/Dockerfile | head -n1)
+[[ "$rust_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+    echo 'Expected an exact RUST_VERSION pin in infrastructure/docker/base/rust/Dockerfile' >&2
+    exit 1
+}
+step "Preparing Rust $rust_version with rustfmt and Clippy"
+export PATH="$HOME/.cargo/bin:$PATH"
+if ! command -v rustup >/dev/null; then
+    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs |
+        sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+fi
+if ! rustup toolchain list | grep -q "^${rust_version}-"; then
+    rustup toolchain install "$rust_version" --profile minimal --component rustfmt,clippy
+fi
+rustup default "$rust_version" >/dev/null
+
+# Amp and supervised services start in fresh non-interactive login shells.
+# shellcheck disable=SC2016 # Expand HOME in the future login shell, not here.
+profile_line='[ ! -f "$HOME/.cargo/env" ] || . "$HOME/.cargo/env"'
+if ! grep -Fqx "$profile_line" "$HOME/.bash_profile" 2>/dev/null; then
+    printf '\n# Rust installed by FKS orb setup\n%s\n' "$profile_line" >> "$HOME/.bash_profile"
+fi
+
+# Each nested workspace has its own lockfile; fetch them all for this host.
+host=$(rustc -vV | sed -n 's/^host: //p')
+while IFS= read -r lock; do
+    dir=$(dirname "$lock")
+    step "cargo fetch --locked in $dir"
+    (cd "$dir" && cargo fetch --locked --target "$host" --quiet)
+done < <(git ls-files 'Cargo.lock' '*/Cargo.lock')
+
+step 'Installing web/ npm dependencies'
+# npm ci always wipes node_modules; skip it when the installed tree already
+# matches the committed lockfile.
+if ! cmp -s <(sha256sum < web/package-lock.json) web/node_modules/.fks-lock.sha256 2>/dev/null; then
+    (cd web && npm ci --no-audit --no-fund --loglevel=error)
+    sha256sum < web/package-lock.json > web/node_modules/.fks-lock.sha256
+fi
+
+# CI uses Python 3.12 for both.
+step 'Preparing mcp/.venv'
+[ -x mcp/.venv/bin/python ] || uv venv --quiet --python 3.12 mcp/.venv
+uv pip install --quiet --python mcp/.venv/bin/python -e 'mcp[test]'
+
+step 'Preparing services/spawner/bots/.venv (recorder, history, cme-history, edge-search)'
+bots=services/spawner/bots
+[ -x "$bots/.venv/bin/python" ] || uv venv --quiet --python 3.12 "$bots/.venv"
+reqs=()
+for bot in recorder history cme-history edge-search; do
+    reqs+=(-r "$bots/$bot/requirements.txt" -r "$bots/$bot/requirements-dev.txt")
+done
+uv pip install --quiet --python "$bots/.venv/bin/python" "${reqs[@]}"
+
+step "Ready: $(rustc --version); $(protoc --version); node $(node --version)"

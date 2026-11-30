@@ -441,3 +441,6 @@ bots/spot-portfolio/spot-portfolio.toml
 !packages/.gitkeep
 !build/.gitkeep
 !docs/.gitkeep
+
+# --- Amp orb portals (generated per orb) ---
+.amp/portals/*

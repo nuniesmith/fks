@@ -22,7 +22,7 @@ name: crypto-regime
 description: "Kraken spot regime bot (200-day MA rule) — folded in from standalone, LIVE"
 # The fks-bot-* alias of the crypto image (crypto#36): the spawner's
 # image allowlist admits only ghcr.io/nuniesmith/fks-bot-* (oryx#16).
-# Same image the standalone runs as ghcr.io/nuniesmith/crypto:latest.
+# The legacy ghcr.io/nuniesmith/crypto name is retired (monorepo only).
 image: ghcr.io/nuniesmith/fks-bot-crypto:latest
 mode: live
 bot_id: crypto-regime

@@ -279,58 +279,6 @@ get_tailscale_ip() {
     echo ""
 }
 
-# ---------------------------------------------------------------------------
-# Build pins — clone-layer cache busting for git-clone-built images
-# ---------------------------------------------------------------------------
-# janus/webui used to build by cloning a MOVING ref (main) from their
-# standalone repos. They live in-tree now (services/janus, web/), so the
-# builds use the local context by default; JANUS_REPO / WEB_REPO are kept
-# as escape hatches to clone an external ref instead. Docker's layer cache can't
-# see the remote move, so an unpinned rebuild may silently reuse a stale clone
-# and ship old code while reporting success (bit us on oryx 2026-07-06: a
-# "rebuild" redeployed a 10-hour-old janus). Resolving the remote head sha
-# into JANUS_COMMIT/WEB_COMMIT (compose → REPO_COMMIT build arg) busts the
-# clone layer exactly when the remote moves. Best-effort: if ls-remote fails
-# the pin stays empty and the build behaves as before (cached — warned).
-resolve_build_pins() {
-    local janus_repo="${JANUS_REPO:-}"
-    local janus_ref="${JANUS_REF:-main}"
-    local web_repo="${WEB_REPO:-}"
-    local web_ref="${WEB_REF:-main}"
-    local spawner_repo="${SPAWNER_REPO:-}"
-    local spawner_ref="${SPAWNER_REF:-main}"
-    if [ -z "${JANUS_COMMIT:-}" ] && [ -n "$janus_repo" ]; then
-        JANUS_COMMIT=$(git ls-remote "$janus_repo" "$janus_ref" 2>/dev/null | head -1 | cut -f1)
-        export JANUS_COMMIT
-    fi
-    if [ -z "${WEB_COMMIT:-}" ] && [ -n "$web_repo" ]; then
-        WEB_COMMIT=$(git ls-remote "$web_repo" "$web_ref" 2>/dev/null | head -1 | cut -f1)
-        export WEB_COMMIT
-    fi
-    if [ -z "${SPAWNER_COMMIT:-}" ] && [ -n "$spawner_repo" ]; then
-        SPAWNER_COMMIT=$(git ls-remote "$spawner_repo" "$spawner_ref" 2>/dev/null | head -1 | cut -f1)
-        export SPAWNER_COMMIT
-    fi
-    if [ -n "${JANUS_COMMIT:-}" ]; then
-        info "janus build pinned to ${JANUS_COMMIT:0:9} (${janus_ref})"
-    else
-        warn "janus build UNPINNED (ls-remote failed?) — clone layer may come from cache"
-    fi
-    if [ -n "${WEB_COMMIT:-}" ]; then
-        info "webui build pinned to ${WEB_COMMIT:0:9} (${web_ref})"
-    else
-        warn "webui build UNPINNED (ls-remote failed?) — clone layer may come from cache"
-    fi
-    if [ -n "$spawner_repo" ]; then
-        if [ -n "${SPAWNER_COMMIT:-}" ]; then
-            info "spawner build pinned to ${SPAWNER_COMMIT:0:9} (${spawner_ref})"
-        else
-            warn "spawner build UNPINNED (ls-remote failed?) — clone layer may come from cache"
-        fi
-    fi
-    return 0
-}
-
 # =============================================================================
 # .env management
 # =============================================================================
@@ -643,9 +591,8 @@ EOF
     # --- Strip inline comments so `docker compose --env-file` sees clean values ---
     # docker compose's env-file parser does NOT strip "KEY=value  # comment" inline
     # comments (bash `source` does — which is why this script itself was unaffected).
-    # Left in, the comment text leaks into the value: e.g. an empty `SPAWNER_REPO=
-    # # e.g. https://…` becomes the literal git URL "# e.g. https://…" and breaks the
-    # spawner/web image build, and empty broker keys become their literal hint text.
+    # Left in, the comment text leaks into the value: e.g. an empty broker key
+    # becomes its literal hint text.
     # Secrets are single tokens (no spaces), so "whitespace then #" only ever matches
     # the comment convention — never a value.
     sed -i -E '/^[A-Za-z_][A-Za-z0-9_]*=/ s/[[:space:]]+#.*$//' "$env_file"
@@ -993,29 +940,18 @@ cmd_build_redis() {
 # the `fks-bot-` prefix the spawner whitelists (ALLOWED_IMAGE_PREFIX).
 cmd_build_bots() {
     header "Building Reference Bot Images"
-    # The reference bots moved to the fks-spawner repo in the #196 prune (their
-    # crates path-dep ../../crates/crypto-bot-core, so the build CONTEXT is the
-    # fks-spawner repo ROOT, not this repo). Build from the sibling checkout.
-    local spawner_dir="${SPAWNER_DIR:-$(dirname "$SCRIPT_DIR")/fks-spawner}"
-    if [ ! -d "$spawner_dir/bots" ]; then
-        err "fks-spawner checkout not found at ${spawner_dir} (set SPAWNER_DIR). The bots live there since #196."
-        return 1
-    fi
+    # The reference bots live in-tree under services/spawner/bots and path-dep
+    # the in-tree crates, so the build context is this repo's root.
     local rc=0
     local bots=(
-        "fks-bot-example:bots/fks-bot-example/Dockerfile"
-        "fks-bot-crypto-demo:bots/crypto-demo/Dockerfile"
+        "fks-bot-example:services/spawner/bots/fks-bot-example/Dockerfile"
+        "fks-bot-crypto-demo:services/spawner/bots/crypto-demo/Dockerfile"
     )
     for spec in "${bots[@]}"; do
         local tag="${spec%%:*}"
         local dockerfile="${spec#*:}"
-        if [ ! -f "$spawner_dir/$dockerfile" ]; then
-            err "${tag}: ${dockerfile} not found under ${spawner_dir}"
-            rc=1
-            continue
-        fi
-        info "Building ${tag}:latest (context: ${spawner_dir})"
-        if docker build -f "$spawner_dir/$dockerfile" -t "${tag}:latest" "$spawner_dir"; then
+        info "Building ${tag}:latest"
+        if docker build -f "$SCRIPT_DIR/$dockerfile" -t "${tag}:latest" "$SCRIPT_DIR"; then
             ok "${tag}:latest built"
         else
             err "${tag} build failed"
@@ -1030,7 +966,6 @@ cmd_build() {
     local mode="${1:-dev}"
     shift || true
     header "Building Images (${mode})"
-    resolve_build_pins
     if [ "$mode" = "prod" ]; then
         $DC -f "$COMPOSE_FILE" -f "$PROD_COMPOSE_FILE" build "$@"
     else
@@ -1104,7 +1039,6 @@ cmd_all() {
         esac
     fi
 
-    resolve_build_pins
     log "Building service images..."
     $DC $demo_profile build
     echo ""
@@ -1112,7 +1046,8 @@ cmd_all() {
     log "Bringing up all services (core + monitoring${demo_profile:+ + demo bot})..."
     # NOTE: monitoring services (prometheus, grafana, loki, etc.) have no profile
     # in docker-compose.yml so they start with core services by default.
-    # janus has no in-tree copy — its image is built by git-cloning JANUS_REPO@JANUS_REF.
+    # janus, webui and the spawner build from this checkout (services/janus, web/,
+    # services/spawner).
     $DC $demo_profile up -d
 
     echo ""
@@ -1266,7 +1201,6 @@ cmd_fresh() {
         esac
     fi
 
-    resolve_build_pins
     log "Building service images ..."
     $DC $demo_profile build
     echo ""

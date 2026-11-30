@@ -235,6 +235,102 @@ jobs:
               run: cargo clippy --workspace --all-targets ${{ matrix.lock_flag }} ${{ matrix.clippy_args }}
 
     # -------------------------------------------------------------------------
+    # rustrade all-features — the matrix row above runs default features only,
+    # and rustrade-framework/rustrade-supervisor default to none, so the
+    # feature-gated code (e.g. the supervisor's `prometheus` module) is only
+    # compiled and tested here. Ported from rustrade's own CI.
+    # -------------------------------------------------------------------------
+    rustrade-all-features:
+        name: rustrade (--all-features)
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        defaults:
+            run:
+                working-directory: crates/rustrade
+        steps:
+            - name: 📥 Checkout
+              uses: actions/checkout@v4
+
+            # crates/rustrade/rust-toolchain.toml pins 1.94.1 + clippy.
+            - name: 🦀 Install Rust toolchain (pinned)
+              uses: dtolnay/rust-toolchain@1.94.1
+              with:
+                  components: clippy
+
+            - name: 🗄️ Cargo cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: crates/rustrade
+                  prefix-key: rustrade-all-features
+
+            - name: 🧪 cargo test --all-features
+              run: cargo test --workspace --all-features --locked
+
+            - name: 🔍 cargo clippy --all-features (-D warnings)
+              run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+    # -------------------------------------------------------------------------
+    # MSRV — exchange-apiws and indicators-ta declare rust-version 1.94.1 but
+    # build in the root workspace on moving `stable`. This keeps the declared
+    # minimum honest (ported from their own CI's MSRV jobs).
+    # -------------------------------------------------------------------------
+    msrv:
+        name: MSRV 1.94.1 (exchange-apiws, indicators-ta)
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - name: 📥 Checkout
+              uses: actions/checkout@v4
+
+            - name: 🦀 Install Rust toolchain (1.94.1)
+              uses: dtolnay/rust-toolchain@1.94.1
+
+            - name: 🗄️ Cargo cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  prefix-key: msrv
+
+            - name: 🧪 cargo check (MSRV)
+              run: cargo check --locked --all-targets --all-features -p exchange-apiws -p indicators-ta
+
+    # -------------------------------------------------------------------------
+    # Bot + connector images (build only, never pushed). These Dockerfiles copy
+    # the in-tree crates they path-depend on; the cargo jobs above can't see a
+    # wrong COPY layout, so build them here. The main service images are built
+    # by publish-images.yml on main.
+    # -------------------------------------------------------------------------
+    images:
+        name: image · ${{ matrix.name }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - name: fks-bot-example
+                      context: .
+                      file: services/spawner/bots/fks-bot-example/Dockerfile
+                    - name: crypto-demo
+                      context: .
+                      file: services/spawner/bots/crypto-demo/Dockerfile
+                    - name: spot-portfolio
+                      context: .
+                      file: services/spawner/bots/spot-portfolio/Dockerfile
+                    - name: rithmic-connector
+                      context: crates/rithmic-connector
+                      file: crates/rithmic-connector/Dockerfile
+        steps:
+            - name: 📥 Checkout
+              uses: actions/checkout@v4
+            - uses: docker/setup-buildx-action@v3
+            - name: 🐳 docker build
+              uses: docker/build-push-action@v6
+              with:
+                  context: ${{ matrix.context }}
+                  file: ${{ matrix.file }}
+                  push: false
+
+    # -------------------------------------------------------------------------
     # spawner DB integration — the real-SQL money-adjacent path.
     #
     # tests/db_integration.rs is `#[ignore]`d so the matrix's plain

@@ -1,12 +1,12 @@
 # =============================================================================
 # fks-bot-example — reference bot image for the FKS spawner
 #
-# Builds the standalone bot crate at `bots/fks-bot-example/`, which consumes the
-# published `rustrade-framework` (+ friends) from crates.io, then ships a slim
+# Builds the standalone bot crate at `services/spawner/bots/fks-bot-example/`,
+# which consumes the in-tree `rustrade-framework` by path, then ships a slim
 # runtime image that exposes :9091/metrics with the documented `fks_bot_*` series.
 #
 # Build (from repo root):
-#   docker build -f infrastructure/docker/services/fks-bot-example/Dockerfile \
+#   docker build -f services/spawner/bots/fks-bot-example/Dockerfile \
 #                -t fks-bot-example:latest .
 #
 # Spawn via the FKS spawner's `/api/spawner/spawn`:
@@ -40,12 +40,14 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
     chmod -R a+w ${RUSTUP_HOME} ${CARGO_HOME}
 
 WORKDIR /build
-# Copy just the standalone bot crate; cargo fetches rustrade-framework and the
-# rest from crates.io during the build. Build context is the repo root.
-COPY bots/fks-bot-example/ .
+# The bot path-deps the in-tree rustrade-framework; copy both, preserving the
+# monorepo layout so the relative path resolves. Build context is the repo root.
+COPY services/spawner/bots/fks-bot-example/ ./services/spawner/bots/fks-bot-example/
+COPY crates/rustrade ./crates/rustrade
 
-RUN cargo build --release && \
-    strip /build/target/release/fks-bot-example
+WORKDIR /build/services/spawner/bots/fks-bot-example
+RUN cargo build --release --locked && \
+    strip target/release/fks-bot-example
 
 # ─── Runtime ─────────────────────────────────────────────────────────────────
 FROM ${RUNTIME_BASE}
@@ -61,7 +63,7 @@ RUN apt-get update && \
 RUN useradd -u 1000 -m -s /bin/bash ${APP_USER}
 
 WORKDIR /app
-COPY --from=builder /build/target/release/fks-bot-example /app/fks-bot-example
+COPY --from=builder /build/services/spawner/bots/fks-bot-example/target/release/fks-bot-example /app/fks-bot-example
 
 USER ${APP_USER}
 

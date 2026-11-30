@@ -1,6 +1,6 @@
 # AGENTS.md — fks
 
-The operational / orchestration root of the FKS trading platform: Docker compose topology, nginx and monitoring config, DB bootstrap, proto, deployment tooling. It **consumes** the reusable pieces (rustrade, janus, indicators-ta, exchange-apiws, fks-web, fks-spawner) from their own repos / crates.io — it does not contain them.
+The FKS monorepo: every component of the trading platform (exchange-apiws, indicators-ta, rustrade, rithmic-connector, janus, the spawner and its bots, the live crypto bot, web, mobile, mcp) plus the Docker compose topology, nginx and monitoring config, DB bootstrap, proto and deployment tooling. Components depend on each other by path, never from crates.io.
 
 ## Start here
 

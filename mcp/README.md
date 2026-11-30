@@ -27,11 +27,11 @@ default 5).
 
 ```sh
 python3 -m venv ~/.local/share/fks-mcp
-~/.local/share/fks-mcp/bin/pip install git+https://github.com/nuniesmith/fks-mcp
+~/.local/share/fks-mcp/bin/pip install "git+https://github.com/nuniesmith/fks#subdirectory=mcp"
 claude mcp add fks --scope user -e FKS_TOKEN=fks_pat_… -- ~/.local/share/fks-mcp/bin/fks-mcp
 ```
 
-(`pipx install git+https://github.com/nuniesmith/fks-mcp` works too; then the
+(`pipx install "git+https://github.com/nuniesmith/fks#subdirectory=mcp"` works too; then the
 command is just `fks-mcp`.) Update with `pip install -U git+…` into the same
 venv. `FKS_URL` defaults to `https://oryx.tailfef10.ts.net/api/v1` (tailnet
 only). The token lands in `~/.claude.json`: revoke it in the web UI if that

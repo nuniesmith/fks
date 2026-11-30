@@ -7,7 +7,7 @@
 //! no special "backtest-mode" code paths in the strategy, no duplicate
 //! decision logic to keep in sync.
 //!
-//! See the crate-level [`README.md`](https://github.com/nuniesmith/rustrade/blob/main/crates/rustrade-backtest/README.md)
+//! See the crate-level [`README.md`](https://github.com/nuniesmith/fks/blob/main/crates/rustrade/crates/rustrade-backtest/README.md)
 //! for a quickstart.
 //!
 //! # Determinism

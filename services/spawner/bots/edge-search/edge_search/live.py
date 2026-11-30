@@ -106,7 +106,7 @@ FEED_STALE_S = 180
 REFUSED_RETRY_S = 1800
 WS_URL = "wss://socket.massive.com/futures"
 BASE_URL = "https://api.massive.com"
-USER_AGENT = "fks-edge-signal/1 (+https://github.com/nuniesmith/fks-spawner)"
+USER_AGENT = "fks-edge-signal/1 (+https://github.com/nuniesmith/fks)"
 
 
 class SignalError(ValueError):

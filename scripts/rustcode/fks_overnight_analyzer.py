@@ -17,11 +17,9 @@ ECOSYSTEM
 ─────────
   nuniesmith/fks          Unified monorepo — Janus (Rust) + Ruby (Python) +
                           infrastructure, monitoring, proto, scripts, docs
-  nuniesmith/janus        Standalone Janus source mirror (src-code only)
   nuniesmith/ruby         Standalone Ruby source mirror  (src-code only)
   nuniesmith/rustcode     AI coding assistant & LLM backend — this script's
                           backend: OpenAI-compatible proxy, RAG, task agent
-  nuniesmith/fks-web      Web frontend (src-code only)
   nuniesmith/fks-kotlin   KMP mobile monitoring app (src-code only)
 
 USAGE
@@ -230,18 +228,6 @@ run.sh                  — Main management script
         ],
     },
 
-    "nuniesmith/janus": {
-        "label":  "Janus — Rust Trading Engine (standalone mirror)",
-        "role":   (
-            "Standalone source mirror of the Janus Rust engine. "
-            "Production code lives in nuniesmith/fks under src/janus/. "
-            "This repo contains src-code only — no docker, no infra."
-        ),
-        "type":   "src_only",
-        "branch": "main",
-        "layout": "src/ — Rust source only. Mirrors fks/src/janus/.",
-    },
-
     "nuniesmith/ruby": {
         "label":  "Ruby — Python ML & Data Services (standalone mirror)",
         "role":   (
@@ -298,17 +284,6 @@ sql/            — SQL migration files
         ],
     },
 
-    "nuniesmith/fks-web": {
-        "label":  "FKS Web — Frontend",
-        "role":   (
-            "Web frontend for the FKS trading platform. "
-            "Source-code only repo."
-        ),
-        "type":   "src_only",
-        "branch": "main",
-        "layout": "src/ — Web source only.",
-    },
-
     "nuniesmith/fks-kotlin": {
         "label":  "FKS Kotlin — Mobile Monitoring App (KMP)",
         "role":   (
@@ -325,9 +300,7 @@ sql/            — SQL migration files
 ALL_REPOS = [
     "nuniesmith/fks",
     "nuniesmith/rustcode",
-    "nuniesmith/janus",
     "nuniesmith/ruby",
-    "nuniesmith/fks-web",
     "nuniesmith/fks-kotlin",
 ]
 
@@ -339,9 +312,7 @@ FKS Ecosystem — nuniesmith
                 infrastructure (20 Docker services), monitoring, proto, docs
 • rustcode      Rust AI backend powering this analysis: LLM proxy (Grok/Ollama),
                 RAG, semantic search, code audit, async task agent
-• janus         Standalone Janus source mirror (src-code only)
 • ruby          Standalone Ruby source mirror (src-code only)
-• fks-web       Web frontend (src-code only)
 • fks-kotlin    KMP mobile monitoring app (src-code only)
 
 Key integration points:

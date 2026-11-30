@@ -69,14 +69,14 @@ jobs:
             dockerfile: infrastructure/docker/services/spawner/Dockerfile
             args: |
               SERVICE_PORT=8090
-          # The live Kraken regime bot (bots/crypto). Its image is published
-          # under two names: :crypto (standalone) and :fks-bot-crypto (the
-          # spawner allowlist admits only fks-bot-*). Built from the monorepo
-          # root so the bot's path deps on the in-tree crates resolve.
+          # The live Kraken regime bot (bots/crypto). Published only as
+          # :fks-bot-crypto (the spawner allowlist admits only fks-bot-*);
+          # the legacy ghcr.io/nuniesmith/crypto name belonged to the old
+          # standalone repo and is retired. Built from the monorepo root so
+          # the bot's path deps on the in-tree crates resolve.
           - service: crypto-bot
             dockerfile: bots/crypto/Dockerfile
             images: |
-              ghcr.io/nuniesmith/crypto
               ghcr.io/nuniesmith/fks-bot-crypto
           - service: botsync
             dockerfile: ./botsync/Dockerfile

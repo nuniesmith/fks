@@ -9,9 +9,7 @@
 #                          + infrastructure, monitoring, proto, docs
 #   nuniesmith/rustcode    AI backend: LLM proxy (Grok/Ollama), RAG,
 #                          code audit, async task agent
-#   nuniesmith/janus       Standalone Janus source mirror (src-code only)
 #   nuniesmith/ruby        Standalone Ruby source mirror  (src-code only)
-#   nuniesmith/fks-web     Web frontend (src-code only)
 #   nuniesmith/fks-kotlin  KMP mobile monitoring app (src-code only)
 #
 # LLM BACKENDS
@@ -69,9 +67,7 @@ LOG_FILE="${REPORT_DIR}/run_$(date +%Y%m%d_%H%M%S).log"
 declare -A REPO_MAP=(
     [fks]="nuniesmith/fks"
     [rustcode]="nuniesmith/rustcode"
-    [janus]="nuniesmith/janus"
     [ruby]="nuniesmith/ruby"
-    [fks-web]="nuniesmith/fks-web"
     [fks-kotlin]="nuniesmith/fks-kotlin"
 )
 
@@ -116,7 +112,7 @@ echo ""
 echo -e "${BOLD}╔════════════════════════════════════════════════════════════╗"
 echo -e "║     nuniesmith/fks — Overnight Ecosystem Analyzer          ║"
 echo -e "╠════════════════════════════════════════════════════════════╣"
-echo -e "║  Repos   : fks · rustcode · janus · ruby · fks-web · kt   ║"
+echo -e "║  Repos   : fks · rustcode · ruby · kt                      ║"
 echo -e "║  Backend : xAI Grok  (or rustcode proxy via RUSTCODE_URL)  ║"
 echo -e "╚════════════════════════════════════════════════════════════╝${NC}"
 echo ""

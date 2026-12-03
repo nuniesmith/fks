@@ -540,18 +540,18 @@ fn maybe_run_policy_migration(
     now: i64,
     events: &mut Vec<String>,
 ) {
-    if state.policy_version >= 3 {
+    if state.policy_version >= 4 {
         return;
     }
-    if state.policy_version == 2 {
-        // v2 -> v3: satellite targets moved 2% -> 5% each (BTC 44/ETH 22/SOL 12/cash 7).
+    if state.policy_version >= 2 {
+        // v2/v3 -> v4: remove the satellite targets, leaving BTC/ETH/SOL unchanged.
         // `regime_applied` only tracks the bull/bear flag, not the target %, so it is
         // stale — clear it so every pair is re-sized to its new effective target.
         let had = state.regime_applied.len();
         state.regime_applied.clear();
-        state.policy_version = 3;
+        state.policy_version = 4;
         let msg = format!(
-            "POLICY move to v3: satellites 2% -> 5% each (BTC 44/ETH 22/SOL 12/cash 7) — \
+            "POLICY move to v4: satellites -> 0% (BTC 44/ETH 22/SOL 12/cash 22 all-bull) — \
              cleared {had} previously-applied pair(s) so every coin is sized to its new target"
         );
         info!("{msg}");
@@ -1793,22 +1793,48 @@ mod work_tick_tests {
             "migration must set the ledger baseline to NOW"
         );
 
-        // A second run (the very next tick) takes v2 -> v3: satellite targets
-        // moved 2% -> 5%, so regime_applied is cleared for re-sizing.
+        // A second run (the very next tick) takes v2 -> v4 directly.
         let mut again = Vec::new();
         maybe_run_policy_migration(&mut s, &w, m, now + 3600, &mut again);
-        assert_eq!(s.policy_version, 3);
+        assert_eq!(s.policy_version, 4);
         assert!(s.regime_applied.is_empty());
-        assert!(again.iter().any(|e| e.contains("POLICY move to v3")));
+        assert!(again.iter().any(|e| e.contains("POLICY move to v4")));
         // A third run does nothing: fully idempotent from here.
         let mut third = Vec::new();
         maybe_run_policy_migration(&mut s, &w, m, now + 7200, &mut third);
         assert!(third.is_empty());
-        assert_eq!(s.policy_version, 3);
+        assert_eq!(s.policy_version, 4);
         assert_eq!(
             s.last_ledger_time, now as f64,
             "later runs must not move the baseline again"
         );
+    }
+
+    #[test]
+    fn v3_moves_to_v4_once_without_recounting_deposits_or_adopting_holdings() {
+        let mut s = paper::State::default_paper();
+        s.policy_version = 3;
+        s.last_ledger_time = 123.0;
+        for pair in regime::PAIRS {
+            s.regime_bull.insert(pair.into(), true);
+            s.regime_applied.insert(pair.into(), true);
+        }
+        let w = alloc::Wallet {
+            link: 5.0,
+            ..alloc::Wallet::default()
+        };
+        let mut events = Vec::new();
+        maybe_run_policy_migration(&mut s, &w, marks(), 456, &mut events);
+        assert_eq!(s.policy_version, 4);
+        assert!(s.regime_applied.is_empty());
+        assert_eq!(s.regime_bull.len(), 6);
+        assert_eq!(s.last_ledger_time, 123.0);
+        assert!(s.live.get(ledger::Sleeve::Trade, "LINKUSD").is_none());
+        s.regime_applied.insert("LINKUSD".into(), true);
+        events.clear();
+        maybe_run_policy_migration(&mut s, &w, marks(), 789, &mut events);
+        assert!(events.is_empty());
+        assert_eq!(s.regime_applied.get("LINKUSD"), Some(&true));
     }
 
     #[test]
@@ -2131,9 +2157,13 @@ mod work_tick_tests {
             "FROZEN must place nothing: {:?}",
             s.pending_orders
         );
-        assert!(
-            s.regime_applied.is_empty(),
-            "FROZEN must not even mark a gap as closed"
+        assert_eq!(
+            s.regime_applied,
+            ["LINKUSD", "XRPUSD", "INJUSD"]
+                .into_iter()
+                .map(|pair| (pair.to_string(), true))
+                .collect(),
+            "only the empty, zero-target satellites are already at target"
         );
         assert!(
             !events

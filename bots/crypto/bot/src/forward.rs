@@ -564,7 +564,6 @@ pub fn actual(panel: &Panel, state: &paper::State, start: NaiveDate) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alloc;
     use serde_json::Value;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/forward_kraken_2026-10-18.json");
@@ -695,18 +694,18 @@ mod tests {
     }
 
     #[test]
-    fn the_frozen_live_portfolio_is_still_the_live_policy() {
-        // If this fails, the live policy changed. Start a NEW forward test with
-        // its own start date; never edit the frozen portfolios.
-        let live = [
-            ("XBTUSD", alloc::BASE_BTC),
-            ("ETHUSD", alloc::BASE_ETH),
-            ("SOLUSD", alloc::BASE_SOL),
-            ("LINKUSD", alloc::BASE_LINK),
-            ("XRPUSD", alloc::BASE_XRP),
-            ("INJUSD", alloc::BASE_INJ),
+    fn the_frozen_v3_portfolio_and_rule_remain_unchanged() {
+        // Live policy v4 is not this experiment. Preserve the 2026-10-16
+        // preregistration; evaluating v4 needs a separately dated experiment.
+        let frozen = [
+            ("XBTUSD", 0.44),
+            ("ETHUSD", 0.22),
+            ("SOLUSD", 0.12),
+            ("LINKUSD", 0.05),
+            ("XRPUSD", 0.05),
+            ("INJUSD", 0.05),
         ];
-        assert_eq!(LIVE_V3, &live[..]);
+        assert_eq!(LIVE_V3, &frozen[..]);
         assert_eq!(
             (regime::SMA_DAYS, regime::BAND, regime::CORE),
             (200, 0.05, 0.50)

@@ -162,6 +162,36 @@ scrape_configs:
     # fks-spawner job above; the desktop systemd units are disabled.
 
     # ============================================================================
+    # FKS Continuity VPS node — the shadow recorder's ring (PHASE1-PLAN Step 4)
+    #
+    # The Phase 1 continuity node (docs/continuity/PHASE1-PLAN.md, decision 1:
+    # Linode Nanode, Toronto) runs the public fks-bot-recorder image outside
+    # the spawner, so the fks-bots file-SD does not see it: this is a static
+    # scrape job over Tailscale, per the plan.
+    #
+    # PLACEHOLDER TARGET — the node does not exist yet. `vps-recorder` is a
+    # name to resolve at deploy time (MagicDNS on the tailnet, or the node's
+    # 100.x.y.z address); set the real Tailscale address in the VPS bootstrap
+    # (documented in fks-state, not this repo). No real IP is invented here.
+    #
+    # The recorder exports fks_recorder_* like any recorder (recorder-alerts.yml
+    # holds the shared semantics), plus — in chunked mode, which the VPS profile
+    # runs — fks_recorder_ring_utilization_pct and fks_recorder_unshipped_chunks.
+    # Its behavioural /healthz verdict is not scraped here (no blackbox exporter
+    # in this setup); the gauges above plus the freshness series carry the same
+    # signal, and continuity-node.yml alerts on them.
+    # ============================================================================
+    - job_name: "fks-recorder-vps"
+      scrape_interval: 15s
+      scrape_timeout: 5s
+      metrics_path: "/metrics"
+      static_configs:
+          - targets: ["vps-recorder:9091"]
+            labels:
+                service: "fks-recorder-vps"
+                component: "continuity"
+
+    # ============================================================================
     # FKS Bot Containers — dynamic file-based service discovery
     #
     # The spawner writes /prometheus-sd/bots.json on every spawn/stop.

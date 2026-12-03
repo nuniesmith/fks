@@ -109,7 +109,18 @@ then hourly) and visible in `/status`.
   - `fks_recorder_reconnects_total{group}`;
   - `fks_recorder_gap_seconds_total{group}`;
   - `fks_recorder_rest_snapshots_total{symbol}` and `fks_recorder_rest_errors_total{symbol}`;
-  - `fks_recorder_up` and `fks_recorder_uptime_seconds`.
+  - `fks_recorder_up` and `fks_recorder_uptime_seconds`;
+  - chunked mode only: `fks_recorder_ring_utilization_pct` and `fks_recorder_unshipped_chunks`.
+- `/healthz`: the behavioural verdict the continuity node's monitoring
+  watches (PHASE1-PLAN Step 2) — 200 only while every subscribed stream is
+  within its freshness SLA (< 15 s for bookTicker/markPrice, < 90 s for
+  klines-type; `forceOrder` is exempt and judged by its group being
+  connected), every connection group is connected, the data-dir filesystem
+  is under the ship watermark, and (chunked mode) no unshipped chunk sits on
+  a filesystem at that watermark. 503 otherwise, with the failing checks
+  named in the body (`checks.streams/connections/disk/ring`), plus per-stream
+  ages, the ring's unshipped-chunk count and oldest age, the pruner's last
+  result, and per-group gap totals read from the `_gaps/` ledger.
 
 ## The two Binance traps
 

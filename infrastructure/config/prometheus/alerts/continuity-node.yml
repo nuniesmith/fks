@@ -1,0 +1,124 @@
+# =============================================================================
+# continuity-node.yml — the Phase 1 continuity VPS node (PHASE1-PLAN Step 4)
+#
+# The shadow recorder on the VPS (job="fks-recorder-vps", a static scrape over
+# Tailscale — see the job's comment in prometheus.yml) is the insurance policy
+# for an oryx outage: its ring holds data nothing else is recording while oryx
+# is down. What these rules protect is therefore the ring and the record:
+#
+#   ContinuityNodeDown          the node stopped answering at all — while it
+#                               is down, an oryx outage would go unrecorded.
+#   ContinuityStreamStaleFast   bookTicker/markPrice past the 15 s SLA the
+#                               /healthz verdict uses (server.py Step 2).
+#   ContinuityStreamStaleSlow   every other non-sporadic stream past the
+#                               90 s SLA (klines-type and future polled adds).
+#   ContinuityRingPressure      the ring's filesystem at the ship watermark
+#                               (RECORDER_CHUNK_SHIP_DISK_PCT, default 85) —
+#                               where the pruner must start freeing shipped
+#                               chunks, and past which unshipped data is at
+#                               risk of being shed.
+#
+# forceOrder is exempt from the freshness rules, exactly as it is in the
+# recorder's own /healthz verdict and in recorder-alerts.yml's
+# RecorderStreamSilent: a quiet market can go a long time without a
+# liquidation, and that silence is real data, not a fault.
+#
+# No chrony/clock-offset rule: no chrony exporter metric exists anywhere in
+# this setup (checked 2026-12-03), so there is nothing to alert on. Add one
+# with the VPS bootstrap if the node's clock drift ever matters — the plan's
+# Step 4 lists it as a want, not a have.
+#
+# No channel label: these route to discord-warnings by severity, like
+# recorder-alerts.yml — the record is important, but no money is at risk.
+# =============================================================================
+
+groups:
+  - name: continuity-node
+    rules:
+      - alert: ContinuityNodeDown
+        # The whole point of the node is to record through an oryx outage; a
+        # node that is down is an insurance policy that expired quietly. 2m of
+        # dead target, the same grace LiveBotMetricsDown gives a bot.
+        expr: up{job="fks-recorder-vps"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: recorder
+        annotations:
+          summary: "Continuity node {{ $labels.instance }} is DOWN"
+          description: >
+            The continuity VPS recorder has been unreachable at its
+            :9091/metrics endpoint for over 2 minutes. While it is down, an
+            oryx outage records nothing: the ring's market-wide liquidations
+            and 1 s mark price cannot be fetched after the fact. Tailscale
+            first (the node is reached over the tailnet, not the public
+            internet), then the host.
+          runbook: |
+            1) tailscale ping the node's MagicDNS name from oryx.
+            2) If reachable, ssh in: docker ps, docker logs fks-bot-recorder.
+            3) If the host is down, the Linode console is the way back in.
+               Restarting the recorder never deletes its data.
+
+      - alert: ContinuityStreamStaleFast
+        # The fast SLA from the /healthz verdict: bookTicker and the markPrice
+        # feeds tick about once a second, so 15 s without one is a dead
+        # connection or a stuck writer, not a quiet market.
+        expr: fks_recorder_last_message_age_seconds{job="fks-recorder-vps",stream=~"bookTicker|markPrice.*"} > 15
+        for: 1m
+        labels:
+          severity: warning
+          component: recorder
+        annotations:
+          summary: "Continuity node: {{ $labels.symbol }} {{ $labels.stream }} past the 15s SLA"
+          description: >
+            {{ $labels.symbol }} {{ $labels.stream }} on the continuity VPS
+            recorder has delivered nothing for {{ $value | humanizeDuration }},
+            past the 15 s freshness SLA its /healthz verdict enforces. The
+            same condition fails /healthz (503); this alert is what pages.
+
+      - alert: ContinuityStreamStaleSlow
+        # The slow SLA: klines-type and other polled streams tick on their own
+        # cadence, so they get the wide margin. forceOrder stays exempt —
+        # silence is legal there (see the file header).
+        expr: fks_recorder_last_message_age_seconds{job="fks-recorder-vps",stream!~"forceOrder(@arr)?|bookTicker|markPrice.*"} > 90
+        for: 3m
+        labels:
+          severity: warning
+          component: recorder
+        annotations:
+          summary: "Continuity node: {{ $labels.symbol }} {{ $labels.stream }} past the 90s SLA"
+          description: >
+            {{ $labels.symbol }} {{ $labels.stream }} on the continuity VPS
+            recorder has delivered nothing for {{ $value | humanizeDuration }},
+            past the 90 s freshness SLA its /healthz verdict enforces for
+            streams without a once-a-second cadence.
+
+      - alert: ContinuityRingPressure
+        # The ring's filesystem at the ship watermark (85 default): the pruner
+        # now has to free shipped chunks on every pass, and any unshipped
+        # chunk on top of that is one outage away from being shed. The gauge
+        # is fks_recorder_ring_utilization_pct, exported only in chunked mode
+        # — which is the only mode the VPS node runs.
+        expr: fks_recorder_ring_utilization_pct{job="fks-recorder-vps"} >= 85
+        for: 5m
+        labels:
+          severity: critical
+          component: recorder
+        annotations:
+          summary: "Continuity node ring at {{ $value | printf \"%.0f\" }}% of disk"
+          description: >
+            The continuity node's data-dir filesystem has been at or above the
+            ship watermark (RECORDER_CHUNK_SHIP_DISK_PCT) for 5 minutes. The
+            pruner is purging shipped chunks to keep headroom; unshipped
+            chunks beyond that get SHED — deleted, data lost. Check
+            /healthz's ring section (unshipped_chunks,
+            oldest_unshipped_age_s) and get the ship path running, or size
+            the ring down.
+          runbook: |
+            1) curl the node's :9091/healthz — the ring section shows the
+               unshipped backlog and the pruner's last result.
+            2) If unshipped_chunks is growing, the ship path is not running:
+               that is Stage 3's job (PHASE1-PLAN Step 5).
+            3) Sustained pressure at a healthy ship rate means the ring is
+               sized wrong for the profile: lower
+               RECORDER_CHUNK_SHED_DISK_PCT's headroom or enlarge the volume.

@@ -3,8 +3,8 @@ snapshots, append-only, one file per symbol, stream and UTC day.
 
 Ported from the btc repo's recorder (BTCUSDT on oryx since 2026-10-21) and
 generalized: symbols, streams and REST snapshots come from the environment
-(config.py), files go under DATA_DIR, and `:9091` serves /health, /metrics
-and /status (server.py). The two Binance traps it was proven against stay:
+(config.py), files go under DATA_DIR, and `:9091` serves /health, /metrics,
+/status and /healthz (server.py). The two Binance traps it was proven against stay:
 
   - The gateway answers the websocket upgrade with `Connection: close` in
     its 101 response, which strict clients reject. websocket-client is

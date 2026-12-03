@@ -1,5 +1,9 @@
 //! Whole-account policy, chosen by the operator on 2026-10-05.
 //!
+//! Policy v4 (2026-12-02): BTC 44%, ETH 22%, SOL 12%, satellites 0%.
+//! Cash is 22% all-bull / 61% all-bear. The 2026-10-16 basket study found
+//! the hindsight-selected satellites underperformed under followable rules.
+//!
 //! # From two sleeves to one account
 //!
 //! Through 2026-10-04 this file ran two sleeves over one Kraken account: BTC
@@ -74,12 +78,12 @@ pub const BASE_BTC: f64 = 0.44;
 pub const BASE_ETH: f64 = 0.22;
 /// SOL's share of the account total at the bull floor.
 pub const BASE_SOL: f64 = 0.12;
-/// LINK's share of the account total at the bull floor (2% satellite).
-pub const BASE_LINK: f64 = 0.05;
-/// XRP's share of the account total at the bull floor (2% satellite).
-pub const BASE_XRP: f64 = 0.05;
-/// INJ's share of the account total at the bull floor (2% satellite).
-pub const BASE_INJ: f64 = 0.05;
+/// LINK's target is zero; keep the pair to sell existing holdings down to dust.
+pub const BASE_LINK: f64 = 0.0;
+/// XRP's target is zero; keep the pair to sell existing holdings down to dust.
+pub const BASE_XRP: f64 = 0.0;
+/// INJ's target is zero; keep the pair to sell existing holdings down to dust.
+pub const BASE_INJ: f64 = 0.0;
 // Cash has no constant of its own: it is always `1 - sum(effective coin
 // targets)`, which is how a flip that shrinks a coin's target grows cash
 // automatically rather than needing its own rule.
@@ -537,14 +541,14 @@ mod tests {
     }
 
     #[test]
-    fn effective_weights_sum_to_ninety_three_percent_in_an_all_bull_account() {
+    fn effective_weights_sum_to_seventy_eight_percent_in_an_all_bull_account() {
         let sum = effective_weight("XBTUSD", true)
             + effective_weight("ETHUSD", true)
             + effective_weight("SOLUSD", true)
             + effective_weight("LINKUSD", true)
             + effective_weight("XRPUSD", true)
             + effective_weight("INJUSD", true);
-        assert!((sum - 0.93).abs() < 1e-9, "sum={sum}");
+        assert!((sum - 0.78).abs() < 1e-9, "sum={sum}");
         let mut bulls = BTreeMap::new();
         bulls.insert("XBTUSD".to_string(), true);
         bulls.insert("ETHUSD".to_string(), true);
@@ -552,16 +556,16 @@ mod tests {
         bulls.insert("LINKUSD".to_string(), true);
         bulls.insert("XRPUSD".to_string(), true);
         bulls.insert("INJUSD".to_string(), true);
-        assert!((cash_weight(&bulls).unwrap() - 0.07).abs() < 1e-9);
+        assert!((cash_weight(&bulls).unwrap() - 0.22).abs() < 1e-9);
     }
 
     #[test]
-    fn an_all_bear_account_wants_up_to_fifty_three_point_five_percent_cash() {
+    fn an_all_bear_account_wants_sixty_one_percent_cash() {
         let mut bears = BTreeMap::new();
         for p in crate::regime::PAIRS {
             bears.insert(p.to_string(), false);
         }
-        assert!((cash_weight(&bears).unwrap() - 0.535).abs() < 1e-9);
+        assert!((cash_weight(&bears).unwrap() - 0.61).abs() < 1e-9);
     }
 
     #[test]
@@ -596,7 +600,7 @@ mod tests {
     fn a_coin_already_at_its_bull_target_places_nothing() {
         let total = 1_000.0;
         let w = Wallet {
-            usd: total * 0.07,
+            usd: total * 0.22,
             btc: (total * BASE_BTC) / marks().btc,
             eth: (total * BASE_ETH) / marks().eth,
             sol: (total * BASE_SOL) / marks().sol,
@@ -700,33 +704,55 @@ mod tests {
 
     #[test]
     fn a_gap_below_krakens_xrp_minimum_is_at_target_not_an_order() {
-        // The live account on 2026-10-15: XRP 3.7% of $333 against its 5%
-        // target, a gap of ~3.4 XRP. Kraken's minimum is 4 XRP, so no order
-        // can close it. With the old 1.65 minimum this sized a 3.3 XRP buy
-        // that Kraken refused every hour, and the deposit never finished.
-        let m = Marks {
-            btc: 81_576.4,
-            eth: 2_418.61,
-            sol: 104.17,
-            link: 12.42,
-            xrp: 1.3299,
-            inj: 7.658,
-        };
+        // A zero target still leaves dust below Kraken's 4 XRP minimum.
+        let m = marks();
         let w = Wallet {
-            usd: 16.1077,
-            btc: 0.0020026,
-            eth: 0.0301383,
-            sol: 0.3803066,
-            link: 1.00135073,
-            xrp: 9.14569769,
-            inj: 1.84641187,
+            usd: 100.0,
+            xrp: 3.4,
             ..Wallet::default()
         };
-        let t = touch(1.3298, 1.3300);
+        let t = touch(m.xrp - 0.0001, m.xrp + 0.0001);
         assert!(matches!(
             gap_step(&w, m, t, "XRPUSD", true, w.usd_available()),
             GapStep::AtTarget
         ));
+    }
+
+    #[test]
+    fn zero_weight_holdings_sell_in_either_regime_and_never_buy() {
+        let w = Wallet {
+            usd: 1_000.0,
+            link: 5.0,
+            xrp: 20.0,
+            inj: 3.0,
+            ..Wallet::default()
+        };
+        for pair in ["LINKUSD", "XRPUSD", "INJUSD"] {
+            for bull in [true, false] {
+                let t = touch(marks().of(pair) - 0.01, marks().of(pair) + 0.01);
+                let GapStep::Order(r) = gap_step(&w, marks(), t, pair, bull, w.usd) else {
+                    panic!("{pair} holding must sell");
+                };
+                assert_eq!(r.side, -1);
+                assert_eq!(r.price, t.ask);
+                assert!(r.qty <= w.coin(pair));
+                assert!((w.coin(pair) - r.qty) < Wallet::min_qty(pair));
+                assert_eq!(
+                    gap_step(
+                        &Wallet {
+                            usd: 1_000.0,
+                            ..Wallet::default()
+                        },
+                        marks(),
+                        t,
+                        pair,
+                        bull,
+                        1_000.0
+                    ),
+                    GapStep::AtTarget
+                );
+            }
+        }
     }
 
     #[test]

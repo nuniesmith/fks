@@ -523,8 +523,8 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("SOL") && body.contains("6.0%"), "{body}");
-        // Cash target with every pair read: 44+22+6+5+5+5 = 87 invested, 13 cash.
-        assert!(body.contains("cash") && body.contains("13.0%"), "{body}");
+        // Cash target with every pair read: 44+22+6 = 72 invested, 28 cash.
+        assert!(body.contains("cash") && body.contains("28.0%"), "{body}");
     }
 
     #[test]

@@ -56,13 +56,17 @@ function isInviteRole(role: string): role is InviteRole {
 export const INVITE_TTL_HOURS = 48;
 
 /**
- * Personal access tokens (API v1, EDGE_FACTORY_PLAN §7.2) are capped at
- * operator: no admin tokens. Everything admin-only (keys, webhooks, users,
- * a spawn or promotion that could trade real money) therefore needs a human
- * session, which is §6.3's "an operator or a PAT arming money" closed by
- * construction.
+ * Personal access tokens (API v1, EDGE_FACTORY_PLAN §7.2). Until 2026-12-02
+ * the cap excluded 'admin' ("no admin tokens": everything admin-only needed
+ * a human session, §6.3's "no PAT arms money" closed by construction). The
+ * operator reversed that decision on 2026-12-02 — administering the
+ * platform from a phone is impractical, so a token may now be capped at
+ * 'admin'. The guards that remain: only an admin can mint an admin token
+ * (the minter check in createApiToken), and a token's effective role stays
+ * min(owner's CURRENT role, cap), so demoting or disabling the owner still
+ * demotes the token with it. fks 033 widens the DB CHECK to match.
  */
-export const API_TOKEN_ROLES = ["operator", "viewer"] as const;
+export const API_TOKEN_ROLES = ["admin", "operator", "viewer"] as const;
 export type ApiTokenRole = (typeof API_TOKEN_ROLES)[number];
 function isApiTokenRole(role: string): role is ApiTokenRole {
   return (API_TOKEN_ROLES as readonly string[]).includes(role);
@@ -450,7 +454,7 @@ export class AuthService {
       return { ok: false, error: `Name must be 1-${API_TOKEN_MAX_NAME} characters.`, status: 400 };
     }
     if (!isApiTokenRole(roleCap)) {
-      return { ok: false, error: "A token's role must be operator or viewer.", status: 400 };
+      return { ok: false, error: "A token's role must be admin, operator or viewer.", status: 400 };
     }
     if (minRole(actor.role, roleCap) !== roleCap) {
       return { ok: false, error: `A ${actor.role} can't mint a ${roleCap} token.`, status: 403 };

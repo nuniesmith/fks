@@ -113,10 +113,13 @@ EDGE_FACTORY_PLAN §7.2 item 3: an agent or script sends
   `sha256(token)` is stored (`webui_api_tokens`, fks 027). The audit log gets
   `api_token_created` / `api_token_revoked` with the token's id and name, never
   its value. Lifetimes are 7, 30, 90 or 365 days; every token expires.
-- **No admin tokens.** `role_cap` is `operator` or `viewer` (a DB CHECK), and
-  can't exceed the minter's role. Everything admin-only (R1, R2, R2b: keys,
-  webhooks, users, a live spawn or promotion) therefore needs a human session.
-  That is §6.3's "no PAT arms money", by construction.
+- **Admin tokens since 2026-12-02.** `role_cap` is `admin`, `operator` or
+  `viewer` (a DB CHECK, widened by fks 033), and can't exceed the minter's
+  role — so only an admin can mint an admin token. This reverses the original
+  "no admin tokens" rule (§6.3's "no PAT arms money") by the operator's
+  decision: administering the platform from a phone is impractical, and the
+  remaining guards (minter rank, effective role = min(owner, cap), expiry,
+  revocation) still bind.
 - **Effective role = min(owner's CURRENT role, cap).** Demoting the owner
   demotes the token. A disabled owner, a revoked or expired token, or an owner
   still on the bootstrap credential resolves to nothing. Revocation and

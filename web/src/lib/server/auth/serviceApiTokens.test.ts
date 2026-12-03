@@ -2,7 +2,7 @@
 // MemoryStore so every guarantee is pinned DB-free:
 //   - the raw token is returned ONCE, only hashToken(it) is stored, and it
 //     appears in NO audit row;
-//   - no admin tokens, and a cap above the minter's own role is refused;
+//   - admin tokens for admin minters (2026-12-02), and a cap above the minter's own role is refused;
 //   - effective role = min(owner's CURRENT role, cap): demoting the owner
 //     demotes the token;
 //   - a revoked or expired token, a disabled owner, or an owner still on the
@@ -63,9 +63,11 @@ describe("minting", () => {
     expect(apiToken).not.toHaveProperty("tokenHash");
   });
 
-  it("refuses admin tokens, a cap above the minter, bad names and lifetimes", async () => {
+  it("mints admin tokens for admins only, refuses a cap above the minter, bad names and lifetimes", async () => {
     const { svc, actor } = await setup();
-    expect(await svc.createApiToken(actor, "x", "admin", 30, CTX)).toMatchObject({ ok: false, status: 400 });
+    expect(await svc.createApiToken(actor, "x", "admin", 30, CTX)).toMatchObject({ ok: true });
+    const operator = { ...actor, role: "operator" };
+    expect(await svc.createApiToken(operator, "x", "admin", 30, CTX)).toMatchObject({ ok: false, status: 403 });
     const viewer = { ...actor, role: "viewer" };
     expect(await svc.createApiToken(viewer, "x", "operator", 30, CTX)).toMatchObject({ ok: false, status: 403 });
     expect(await svc.createApiToken(actor, "  ", "viewer", 30, CTX)).toMatchObject({ ok: false, status: 400 });
@@ -85,6 +87,12 @@ describe("resolving", () => {
       via: "token",
       tokenId: apiToken.id,
     });
+  });
+
+  it("an admin-capped token resolves at admin while its owner is admin", async () => {
+    const { svc, actor } = await setup();
+    const { token } = await mint(svc, actor, "admin");
+    expect((await svc.resolveApiToken(token))?.role).toBe("admin");
   });
 
   it("follows the owner's CURRENT role: a demoted owner demotes the token", async () => {

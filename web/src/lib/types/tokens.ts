@@ -1,8 +1,8 @@
 // Personal access tokens (API v1) — mirrors `GET/POST /api/tokens`
 // (src/lib/server/users.ts `tokensDispatch`, auth/service.ts).
 
-/** Roles a token can carry. No admin tokens: admin-only actions need a session. */
-export const API_TOKEN_ROLES = ["viewer", "operator"] as const;
+/** Roles a token can carry, up to admin (since 2026-12-02; only an admin can mint an admin token). */
+export const API_TOKEN_ROLES = ["viewer", "operator", "admin"] as const;
 /** Lifetimes the server accepts; a token always expires. */
 export const API_TOKEN_TTL_DAYS = [7, 30, 90, 365] as const;
 

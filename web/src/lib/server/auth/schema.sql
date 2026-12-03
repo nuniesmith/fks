@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS webui_api_tokens (
     name         TEXT NOT NULL,
     token_hash   TEXT NOT NULL UNIQUE,         -- sha256(token); raw token shown once, at mint
     role_cap     TEXT NOT NULL DEFAULT 'viewer'
-                 CHECK (role_cap IN ('operator','viewer')),  -- no admin tokens
+                 CHECK (role_cap IN ('admin','operator','viewer'))  -- admin caps allowed since 2026-12-02 (fks 033)
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at   TIMESTAMPTZ NOT NULL,         -- service sets now()+TTL at mint
     last_used_at TIMESTAMPTZ,

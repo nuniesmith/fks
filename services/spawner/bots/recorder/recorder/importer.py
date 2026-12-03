@@ -70,6 +70,7 @@ import signal
 import sys
 import threading
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -279,8 +280,12 @@ def import_pair(chunk: Path, cfg: ImportConfig) -> str:
     actual_sha = hashlib.sha256(payload).hexdigest()
     if actual_sha != expected_sha:
         problems.append(f"sha256 mismatch (meta {expected_sha}, bytes {actual_sha})")
-    chunk_lines = gzip.decompress(payload).decode("utf-8").splitlines()
-    if len(chunk_lines) != expected_rows:
+    chunk_lines = None
+    try:
+        chunk_lines = gzip.decompress(payload).decode("utf-8").splitlines()
+    except (OSError, EOFError, zlib.error) as exc:
+        problems.append(f"payload is not valid gzip ({exc!r})")
+    if chunk_lines is not None and len(chunk_lines) != expected_rows:
         problems.append(f"row_count mismatch (meta {expected_rows}, chunk has {len(chunk_lines)} lines)")
     if problems:
         log.error("staged chunk %s failed validation: %s; quarantining, no ack", chunk.name, "; ".join(problems))

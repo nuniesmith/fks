@@ -47,11 +47,14 @@ def stage_pair(
     age_s=100.0,
     sha=None,
     row_count=None,
+    payload=None,
 ) -> tuple[Path, Path]:
     """A staged chunk + meta pair, timestamps set against NOW. sha and
     row_count default to the chunk's real values; pass wrong ones to
-    corrupt the pair."""
-    payload = gzip.compress(("\n".join(lines) + "\n").encode("utf-8")) if lines else gzip.compress(b"")
+    corrupt the pair. Pass `payload` to stage raw bytes instead of the
+    gzipped `lines`."""
+    if payload is None:
+        payload = gzip.compress(("\n".join(lines) + "\n").encode("utf-8")) if lines else gzip.compress(b"")
     name = staged_chunk_name(symbol, stream, day, f"{hhmm}.jsonl.gz")
     chunk = tmp_path / "staging" / name
     chunk.parent.mkdir(parents=True, exist_ok=True)
@@ -121,6 +124,19 @@ def test_a_sha_mismatch_is_quarantined_with_no_ack(tmp_path):
     result = run(cfg)
 
     assert result.quarantined == 1 and result.merged == 0
+    quarantined = sorted(p.name for p in (tmp_path / "staging" / "quarantine").iterdir())
+    assert quarantined == [chunk.name, meta.name]
+    assert not (tmp_path / "staging" / (chunk.name + ".ack")).exists()
+    assert not (tmp_path / "lake" / SYMBOL).exists()  # nothing reached the lake
+
+
+def test_a_non_gzip_payload_is_quarantined_with_no_ack(tmp_path):
+    cfg = import_cfg(tmp_path)
+    chunk, meta = stage_pair(tmp_path, lines=[envelope_line(5)], payload=b"definitely not gzip", sha="0" * 64)
+
+    result = run(cfg)
+
+    assert result.quarantined == 1 and result.merged == 0 and result.failures == 0
     quarantined = sorted(p.name for p in (tmp_path / "staging" / "quarantine").iterdir())
     assert quarantined == [chunk.name, meta.name]
     assert not (tmp_path / "staging" / (chunk.name + ".ack")).exists()

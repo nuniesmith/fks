@@ -3,8 +3,9 @@
 Implementation plan for the report's Phase 1 (thin shadow recorder + bounded
 ring buffer + chunk metadata + behavioural health endpoint on a cloud VPS),
 adapted to the audited reality of 2026-12-02
-([AUDIT-2026-12-02.md](AUDIT-2026-12-02.md)). Operator decisions still owed
-are listed at the end as open questions — none is chosen here.
+([AUDIT-2026-12-02.md](AUDIT-2026-12-02.md)). Operator decisions are listed at the end;
+decision 1 (VPS provider/region) was made by the operator on 2026-12-02,
+the rest remain open.
 
 ## What the audit changes about the report's Phase 1
 
@@ -85,10 +86,15 @@ Extend the existing `:9091` server (new route so the docker healthcheck's
 
 ### Step 3 — VPS provisioning + deploy path
 
-- Provision (operator decision pending): EU region (the oryx side has a
-  geo-blocking history with Binance REST — `RECORDER_BACKFILL_OI` exists for
-  exactly that reason — so the report's EU-region advice is directionally
-  supported, but the choice stays with the operator).
+- Provision (**DECIDED 2026-12-02: Linode Nanode, Toronto, $5/mo,
+  1 vCPU / 1 GB RAM / 25 GB — same account and shape as princess**). One hard
+  gate follows from the region choice: Toronto is a datacenter IP in a
+  geo-block-sensitive jurisdiction, and the oryx side has a geo-blocking
+  history with Binance REST (`RECORDER_BACKFILL_OI` exists for exactly that
+  reason). Before Phase 1 is called done, run a 24 h public-websocket soak
+  from the VPS against every recorded venue/stream; if any stream is refused
+  or silently dropped, the fallback is an EU region (FR/DE) with the rest of
+  this plan unchanged.
 - Bootstrap (documented in `fks-state`, **not** in this public repo): ufw
   deny-all + SSH over Tailscale only, chronyd with the same hardened config as
   oryx, Docker, then a small compose file running the public `fks-bot-recorder`
@@ -158,14 +164,21 @@ If Profile A is chosen, it is a *reduction* from what oryx records today;
 the VPS profile env would drop `bookTicker` to a 1 Hz snapshot mode or subset
 symbols — that is a real product decision, not an implementation detail.
 
-## Open questions — operator decisions (not chosen here)
+With the decided Nanode (25 GB disk), the usable ring is ~19.5 GB before the
+85% watermark — scale the table's runway column by ~0.7 (≈14 days at today's
+profile, ≈60+ days under Profile A).
 
-1. **VPS provider and region.** Candidates from the report: OVHcloud VPS-1
-   (US$5.35/mo), Hetzner CX23 (€5.99), Linode Nanode ($5, 1 GB RAM — tight).
-   The report's pricing/stock claims are **UNVERIFIED** in the audit; confirm
-   current pricing and EU availability before committing. Region matters for
-   Binance/Bybit geo-blocking; oryx's own geo-block history is the evidence to
-   weigh.
+## Open questions — operator decisions
+
+1. **VPS provider and region — DECIDED (operator, 2026-12-02): Linode
+   Nanode, Toronto, $5/mo (1 vCPU / 1 GB RAM / 25 GB), same account and shape
+   as princess.** Consequences: the 25 GB disk leaves a ~19.5 GB usable ring
+   (~15 days at today's measured ≈1.3 GB/day; longer under a reduced
+   profile); 1 vCPU is tight at today's full profile (see decision 2); and
+   the Toronto datacenter IP carries the geo-blocking risk the EU
+   recommendation guarded against — the 24 h public-websocket soak in the
+   build steps is the hard gate, with an EU region as the fallback if any
+   stream is refused.
 2. **Recording profile.** Today's profile (≈ 1.3 GB/day, ≈ 20-day ring) vs the
    report's lighter Profile A (≈ 0.3 GB/day claimed, ≈ 90-day ring) vs heavier
    Profile B. Choice sets RAM/CPU sizing too (btc recorder uses ~44 % of a

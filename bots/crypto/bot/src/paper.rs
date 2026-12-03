@@ -167,9 +167,9 @@ pub struct State {
     /// independently.
     #[serde(default)]
     pub regime_reading: std::collections::BTreeMap<String, crate::regime::Reading>,
-    /// Set when a USD/USDC/USDT deposit is seen, cleared once there is
+    /// Set when a USD/USDC/USDT/BTC deposit is seen, cleared once there is
     /// nothing left to invest from it. While set, `main.rs`'s gap-closing
-    /// pass also buys (never sells) pairs whose regime is already applied,
+    /// pass also buys pairs whose regime is already applied,
     /// so fresh cash flows into whichever coins it makes underweight rather
     /// than sitting idle — see `main::deposit_top_up_pair`. There is no
     /// dollar amount to track: the gap to each coin's effective target,
@@ -177,6 +177,12 @@ pub struct State {
     /// much of the deposit this coin still wants."
     #[serde(default)]
     pub deposit_pending: bool,
+    /// A newly recorded BTC deposit authorizes selling only BTC's excess
+    /// over its effective target, before buy-only top-ups. Cleared as soon
+    /// as that funding gap is closed; later drift must not re-arm sales.
+    /// Defaults false so old deposits are never reinvested on upgrade.
+    #[serde(default)]
+    pub btc_deposit_pending: bool,
     /// Every deposit/withdrawal this bot has recorded from Kraken's Ledgers,
     /// most recent last. This is ALSO the dedup record: a refid already in
     /// here is never applied twice, even across a restart or a re-fetched
@@ -319,6 +325,7 @@ impl State {
             regime_bull: Default::default(),
             regime_reading: Default::default(),
             deposit_pending: false,
+            btc_deposit_pending: false,
             flows: Vec::new(),
             last_ledger_time: 0.0,
             net_deposits_usd: 0.0,
@@ -1177,6 +1184,7 @@ mod order_tests {
         );
         assert!(s.regime_bull.is_empty());
         assert!(!s.deposit_pending);
+        assert!(!s.btc_deposit_pending);
         assert!(s.flows.is_empty());
         assert_eq!(s.last_ledger_time, 0.0);
         assert_eq!(s.net_deposits_usd, 0.0);

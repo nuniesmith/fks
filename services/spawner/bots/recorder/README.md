@@ -192,6 +192,68 @@ recreated over ssh:
   flowing; `/healthz`'s `unshipped_chunks` and the shipper's pass logs are
   the backlog's visibility until then.
 
+## Auditing the lake: `recorder.gap_audit`
+
+**Trust the data, not the ledger.** The `_gaps/` ledger admits the outages
+the recorder's own connections noticed; the gap auditor is the independent
+checker — it scans what actually landed in the lake and reconciles the two.
+A hole the data shows that no ledger entry covers is data lost without the
+recorder ever knowing; that is the tool's whole point. One-shot, strictly
+read-only against the lake's data files: its only write is its own output
+ledger.
+
+```bash
+python -m recorder.gap_audit --lake-dir /srv/fks-lake/raw/binance/usdm/btc
+```
+
+| Setting (env, CLI flag of the same name) | Default | Meaning |
+|---|---|---|
+| `GAP_AUDIT_LAKE_DIR` | required | the lake tree to audit, holding `<SYMBOL>/<stream>/` — a recorder instance's `DATA_DIR`, the importer's `IMPORT_LAKE_DIR` |
+| `GAP_AUDIT_OUTPUT` | `<lake_dir>/_quality/data_quality_gaps.jsonl` | where the hole records go (point it outside the lake to keep the tree untouched entirely; `_quality/` is the one directory it may create) |
+| `GAP_AUDIT_HF_THRESHOLD_SECONDS` | `60` | high-frequency hole threshold |
+| `GAP_AUDIT_SNAPSHOT_CADENCE_SECONDS` | `300` | the snapshots stream's expected cadence (the recorder's REST default); holes beyond twice this |
+
+How each stream's holes are found: **kline-type** streams (a `kline…`
+folder, or a candle-shaped payload) get their present buckets reconstructed
+from the payloads' own timestamps (`data.k.t`), bucketed at the candle's own
+interval from `data.k.i` (1 minute by default); each maximal run of missing
+buckets between two present ones is a hole. **High-frequency** streams
+(bookTicker, markPrice, trades — everything else) get every stretch between
+consecutive `recv_ts_ms` values beyond the threshold reported. The
+**snapshots** stream is polled: intervals beyond twice the cadence are
+holes. **`forceOrder` is not scanned at all** — a quiet market is legal
+silence (the recorder itself never counts it as a gap), so its quiet spells
+must not become holes. An unclassified stream type is treated as
+high-frequency, and the pass log says how every stream was treated.
+
+A hole overlapping any `_gaps/` ledger entry (the entry can live in the
+adjacent days' files — an outage may span midnight) is `explained: true`;
+one nothing covers is `explained: false`. Ledger entries covering no hole
+are counted as ledger noise, never recorded. One honest limit: the ledger
+is per connection group, the lake is per stream, and which group carries
+which stream lives in the recorder's config, not in the lake — so any
+entry covering a hole explains it, and the summary reports both sides (the
+ledger's account and the data's) for the operator to judge.
+
+The output is one JSON line per hole:
+
+```json
+{"symbol":"BTCUSDT","stream":"kline_1m","day":"2026-12-01","start_ts_ms":1796089200000,"end_ts_ms":1796091000000,"seconds":1800.0,"source":"data-scan","explained":false}
+```
+
+The pass summary (log) reports days scanned, holes and their seconds,
+unexplained holes and seconds, ledger entries seen and how many were noise,
+malformed lines (counted, never fatal), and any file that could not be
+read. Holes are data, not a crash: a completed pass exits 0 even with
+unexplained holes; 1 when some file couldn't be read; 2 when the pass
+couldn't run at all (bad settings, no lake dir).
+
+Designed to run on oryx against the lake (a cron-able one-shot), and later
+against a node's ring before shipping — a ring kept in the day-file layout
+(chunked mode off) is the same tree shape. A chunked-mode ring stores
+`<day>/<HHMM>.jsonl.gz` windows instead of day files and is not this
+tool's input; audit those in the lake once the importer has merged them.
+
 ## `:9091`
 
 - `/health`: 200 while the heartbeat is under 60 s old, else 503.

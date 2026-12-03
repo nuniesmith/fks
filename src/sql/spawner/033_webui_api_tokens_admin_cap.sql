@@ -24,6 +24,10 @@
 --   * 027_webui_api_tokens.sql — creates webui_api_tokens.
 -- =============================================================================
 
+\getenv fks_db RUBY_DB
+
+\connect :fks_db
+
 ALTER TABLE webui_api_tokens
     DROP CONSTRAINT IF EXISTS webui_api_tokens_role_cap_check;
 

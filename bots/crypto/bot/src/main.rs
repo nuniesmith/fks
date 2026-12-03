@@ -669,6 +669,8 @@ enum Purpose {
     /// Topping up a pair whose regime is already applied, while
     /// `deposit_pending` — see `deposit_top_up_pair`. BUY only, never a sell.
     DepositBuy,
+    /// Sell only deposited BTC's excess to fund subsequent deposit buys.
+    DepositSell,
     /// Selling a USDC/USDT balance to USD.
     Stable,
 }
@@ -678,6 +680,7 @@ impl Purpose {
         match self {
             Purpose::Rebalance => "rebalance:",
             Purpose::DepositBuy => "deposit:",
+            Purpose::DepositSell => "deposit-sell:",
             Purpose::Stable => "stable:",
         }
     }
@@ -687,7 +690,12 @@ impl Purpose {
     }
 
     fn parse(tag: &str) -> Option<(Purpose, &str)> {
-        for p in [Purpose::Rebalance, Purpose::DepositBuy, Purpose::Stable] {
+        for p in [
+            Purpose::Rebalance,
+            Purpose::DepositBuy,
+            Purpose::DepositSell,
+            Purpose::Stable,
+        ] {
             if let Some(rest) = tag.strip_prefix(p.prefix()) {
                 return Some((p, rest));
             }
@@ -735,7 +743,7 @@ fn usd_value_of(asset: &str, amount: f64, m: alloc::Marks) -> Option<f64> {
 
 /// Apply one newly-seen Kraken ledger entry: record it in `state.flows` (the
 /// dedup record), fold its USD value — NET of Kraken's own `fee` on the
-/// entry — into `net_deposits_usd`, and — for a USD-like deposit only — set
+/// entry — into `net_deposits_usd`, and — for a USD-like or BTC deposit — set
 /// `deposit_pending` so the next gap-closing pass tops up whatever it finds
 /// underweight. A deposit counts as `amount - fee` (what actually landed); a
 /// withdrawal counts as `amount + fee` (what actually left, including what
@@ -789,8 +797,11 @@ fn apply_ledger_entry(
     match kind {
         paper::FlowKind::Deposit => {
             state.net_deposits_usd += usd_value;
-            if matches!(asset.as_str(), "USD" | "USDC" | "USDT") {
+            if matches!(asset.as_str(), "USD" | "USDC" | "USDT" | "BTC") {
                 state.deposit_pending = true;
+            }
+            if asset == "BTC" && net_units > 0.0 {
+                state.btc_deposit_pending = true;
             }
         }
         paper::FlowKind::Withdrawal => state.net_deposits_usd -= usd_value,
@@ -999,7 +1010,8 @@ async fn maybe_read_regime(
 /// disagrees with `regime_bull` — see `alloc.rs`'s module docs for why this
 /// is the entire "no drift rebalancing" mechanism. While `deposit_pending`,
 /// ALSO tops up (buy-only) every pair that is already applied, so fresh
-/// deposit cash flows into whatever it makes underweight.
+/// deposit cash flows into whatever it makes underweight. A BTC deposit
+/// first funds that pass by selling only BTC's excess over its own target.
 #[allow(clippy::too_many_arguments)]
 async fn maybe_close_gaps(
     state: &mut paper::State,
@@ -1022,9 +1034,11 @@ async fn maybe_close_gaps(
     // point is that no later pair in this same tick sizes against dollars
     // an earlier pair already committed to.
     let mut spendable = w.usd_available();
-    let mut any_deposit_buy_this_tick = false;
+    let mut deposit_work_remaining = false;
+    // PAIRS starts with BTC: decide funding before any deposit buys.
     for pair in regime::PAIRS {
         let Some(bull) = state.regime_bull.get(pair).copied() else {
+            deposit_work_remaining = true; // cannot declare an unread gap done
             continue;
         };
         let applied = state.regime_applied.get(pair).copied() == Some(bull);
@@ -1038,10 +1052,11 @@ async fn maybe_close_gaps(
             Ok(t) => t,
             Err(e) => {
                 warn!("gap ticker {pair}: {e:#} — retrying next tick");
+                deposit_work_remaining = true;
                 continue;
             }
         };
-        if applied {
+        if applied || (state.btc_deposit_pending && pair == "XBTUSD") {
             if deposit_top_up_pair(
                 state,
                 mode,
@@ -1058,7 +1073,7 @@ async fn maybe_close_gaps(
             )
             .await
             {
-                any_deposit_buy_this_tick = true;
+                deposit_work_remaining = true;
             }
         } else {
             close_one_gap(
@@ -1078,18 +1093,14 @@ async fn maybe_close_gaps(
             .await;
         }
     }
-    maybe_clear_deposit_pending(state, w, any_deposit_buy_this_tick, events);
+    maybe_clear_deposit_pending(state, w, deposit_work_remaining, events);
 }
 
-/// For a pair whose regime is ALREADY applied (no flip outstanding): while
-/// `deposit_pending`, size it against its effective target anyway — fresh
-/// cash makes an up-to-date pair's weight look smaller against the bigger
-/// total — but act ONLY on a buy. A sell here would mean ordinary price
-/// drift pushed the pair over its target, which is exactly the drift this
-/// policy otherwise leaves alone; a deposit must never be the reason an
-/// untouched pair gets sold. Returns whether a buy was wanted this tick
-/// (placed or not), which is what `maybe_clear_deposit_pending` needs to
-/// know "is there still work to do" rather than "did Kraken accept it."
+/// Deposit funding then buy-only top-ups. Only a newly recorded BTC deposit
+/// permits a sell, and only of BTC's excess over its effective target. Keep
+/// that permission through rejection/partial fills, then retire it before
+/// buying so later price drift cannot authorize another sale. Returns true
+/// while work remains, including an unpriced gap or an unaccepted order.
 #[allow(clippy::too_many_arguments)]
 async fn deposit_top_up_pair(
     state: &mut paper::State,
@@ -1105,13 +1116,42 @@ async fn deposit_top_up_pair(
     now: i64,
     events: &mut Vec<String>,
 ) -> bool {
-    let r = match alloc::gap_step(w, m, touch, pair, bull, *spendable) {
+    if !state.deposit_pending {
+        return false;
+    }
+    if has_open_order(state, pair) {
+        return true;
+    }
+    let funding = state.btc_deposit_pending;
+    if funding && pair != "XBTUSD" {
+        return true; // do not spend anticipated proceeds before settlement
+    }
+    let mut r = match alloc::gap_step(w, m, touch, pair, bull, *spendable) {
+        alloc::GapStep::Unpriced => return true,
+        alloc::GapStep::Order(r) if funding && r.side < 0 => r,
+        _ if funding => {
+            state.btc_deposit_pending = false; // underweight, at target, or dust
+            return false;
+        }
         alloc::GapStep::Order(r) if r.side > 0 => r,
-        _ => return false, // AtTarget / NotYet / Unpriced / a sell: not ours to act on
+        _ => return false, // never sell another coin or BTC's ordinary drift
     };
-    *spendable -= r.qty * r.price;
+    let purpose = if r.side > 0 {
+        *spendable -= r.qty * r.price;
+        Purpose::DepositBuy
+    } else {
+        // The touch is newer than the valuation mark. If the ask fell,
+        // dollar-gap / ask could consume BTC's marked core: cap in units too.
+        let target_units = alloc::effective_weight(pair, bull) * alloc::total_usd(w, m) / m.btc;
+        r.qty = r.qty.min(alloc::floor_qty((w.btc - target_units).max(0.0)));
+        if r.qty < minimums::ordermin(pair) || r.qty * r.price < minimums::costmin(pair) {
+            state.btc_deposit_pending = false;
+            return false;
+        }
+        Purpose::DepositSell // proceeds become spendable only in the next wallet
+    };
     events.push(format!(
-        "{pair}: investing a deposit toward its (already-applied) target"
+        "{pair}: investing a deposit toward its effective target ({purpose:?})"
     ));
     if !policy.armed {
         info!(
@@ -1123,8 +1163,7 @@ async fn deposit_top_up_pair(
     if !guard_allows(state, mode, w, m, &r, now, events).await {
         return true; // still wanted: the deposit stays pending
     }
-    if let Some(order) = place_rebalance(mode, live_gw, &r, Purpose::DepositBuy, now, events).await
-    {
+    if let Some(order) = place_rebalance(mode, live_gw, &r, purpose, now, events).await {
         state.pending_orders.push(order);
     }
     true
@@ -1132,23 +1171,26 @@ async fn deposit_top_up_pair(
 
 /// Clear `deposit_pending` once there is nothing left it could still do: no
 /// pair wanted (or could afford) a top-up buy this tick, no USDC/USDT
-/// balance is still waiting on `stable_sell`, and no deposit-buy order is
+/// balance or BTC excess is waiting for conversion, and no deposit order is
 /// currently open (one placed on an earlier tick, still awaiting fill or
 /// settlement, must not be abandoned just because THIS tick's pass over the
 /// other pairs found nothing new to do).
 fn maybe_clear_deposit_pending(
     state: &mut paper::State,
     w: &alloc::Wallet,
-    any_deposit_buy_this_tick: bool,
+    deposit_work_remaining: bool,
     events: &mut Vec<String>,
 ) {
-    if !state.deposit_pending || any_deposit_buy_this_tick {
+    if !state.deposit_pending || deposit_work_remaining || state.btc_deposit_pending {
         return;
     }
     let stable_awaiting_conversion =
         w.usdc >= minimums::ordermin("USDCUSD") || w.usdt >= minimums::ordermin("USDTUSD");
     let deposit_order_open = state.pending_orders.iter().any(|o| {
-        o.book.as_deref().and_then(Purpose::parse).map(|(p, _)| p) == Some(Purpose::DepositBuy)
+        matches!(
+            o.book.as_deref().and_then(Purpose::parse).map(|(p, _)| p),
+            Some(Purpose::DepositBuy | Purpose::DepositSell | Purpose::Stable)
+        )
     });
     if stable_awaiting_conversion || deposit_order_open {
         return;
@@ -1586,7 +1628,7 @@ fn settle_one(
         // deposit backlog this used to decrement is gone — see alloc.rs's
         // module docs), so a fill just needs its retry/partial-fill message,
         // and the ledger entry above already recorded the real money.
-        Purpose::Rebalance | Purpose::DepositBuy => {
+        Purpose::Rebalance | Purpose::DepositBuy | Purpose::DepositSell => {
             if order.qty > 0.0 && got <= 1e-9 {
                 let msg = format!("{pair} order {} never filled — will retry", order.txid);
                 info!("{msg}");
@@ -1721,6 +1763,7 @@ mod work_tick_tests {
         for (p, pair) in [
             (Purpose::Rebalance, "XBTUSD"),
             (Purpose::DepositBuy, "ETHUSD"),
+            (Purpose::DepositSell, "XBTUSD"),
             (Purpose::Stable, "USDCUSD"),
         ] {
             let tag = p.tag(pair);
@@ -2709,17 +2752,328 @@ mod work_tick_tests {
     }
 
     #[test]
-    fn a_crypto_deposit_counts_for_performance_but_never_sets_deposit_pending() {
-        let mut s = paper::State::default_paper();
-        let m = marks();
-        assert!(apply_ledger_entry(
-            &mut s, "LBTC", 100, "deposit", "XXBT", 0.01, 0.0, m
-        ));
-        assert!((s.net_deposits_usd - 0.01 * m.btc).abs() < 1e-6);
-        assert!(
-            !s.deposit_pending,
-            "BTC arriving is already invested — nothing to buy"
+    fn btc_deposit_aliases_arm_funding_once_and_survive_restart() {
+        for asset in ["XXBT", "XBT", "BTC", "XXBT.F"] {
+            let mut s = paper::State::default_paper();
+            let m = marks();
+            assert!(apply_ledger_entry(
+                &mut s, "LBTC", 100, "deposit", asset, 0.01, 0.001, m
+            ));
+            assert!((s.net_deposits_usd - 0.009 * m.btc).abs() < 1e-6);
+            let mut s: paper::State =
+                serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert!(s.deposit_pending && s.btc_deposit_pending);
+            s.deposit_pending = false;
+            s.btc_deposit_pending = false;
+            assert!(!apply_ledger_entry(
+                &mut s, "LBTC", 100, "deposit", asset, 0.01, 0.001, m
+            ));
+            assert!(!s.deposit_pending && !s.btc_deposit_pending);
+            assert!(apply_ledger_entry(
+                &mut s,
+                "LWD",
+                200,
+                "withdrawal",
+                asset,
+                -0.001,
+                0.0,
+                m
+            ));
+            assert!(!s.deposit_pending && !s.btc_deposit_pending);
+        }
+    }
+
+    // Exercise the actual gap pass, including one-order-per-pair and pending
+    // completion, against a loopback PUBLIC ticker. Never load credentials or
+    // call Kraken; LiveDry emits the same requests without submitting them.
+    async fn dry_gap_tick(s: &mut paper::State, w: &alloc::Wallet, m: alloc::Marks) -> Vec<String> {
+        use axum::{extract::Query, routing::get, Json, Router};
+        let app = Router::new().route(
+            "/0/public/Ticker",
+            get(
+                move |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                    let pair = &q["pair"];
+                    let px = m.of(pair);
+                    Json(serde_json::json!({"error": [], "result": {pair: {
+                        "a": [(px + 0.1).to_string(), "1", "1"],
+                        "b": [(px - 0.1).to_string(), "1", "1"],
+                        "c": [px.to_string(), "1"], "v": ["1", "1"],
+                        "p": ["1", "1"], "t": [1, 1], "l": ["1", "1"],
+                        "h": ["1", "1"], "o": "1"
+                    }}}))
+                },
+            ),
         );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            KrakenRestClient::with_base_url(format!("http://{}", listener.local_addr().unwrap()))
+                .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut events = Vec::new();
+        maybe_close_gaps(
+            s,
+            Mode::LiveDry,
+            None,
+            &client,
+            w,
+            m,
+            alloc::Policy::LIVE,
+            1000,
+            &mut events,
+        )
+        .await;
+        server.abort();
+        events
+    }
+
+    fn applied_state(btc_bull: bool) -> paper::State {
+        let mut s = paper::State::default_paper();
+        for pair in regime::PAIRS {
+            let bull = pair != "XBTUSD" || btc_bull;
+            s.regime_bull.insert(pair.into(), bull);
+            s.regime_applied.insert(pair.into(), bull);
+        }
+        s
+    }
+
+    #[tokio::test]
+    async fn btc_deposit_sells_only_excess_in_bull_and_bear_then_funds_buys() {
+        for (bull, target) in [(true, 440.0), (false, 220.0)] {
+            let m = marks();
+            let mut w = alloc::Wallet {
+                btc: 600.0 / m.btc,
+                eth: 400.0 / m.eth,
+                ..alloc::Wallet::default()
+            };
+            let mut s = applied_state(bull);
+            apply_ledger_entry(
+                &mut s,
+                "LBTC",
+                100,
+                "deposit",
+                "XXBT",
+                100.0 / m.btc,
+                0.0,
+                m,
+            );
+            let expected_qty = ((600.0 - target) / (m.btc + 0.1) * 1e8).floor() / 1e8;
+            let events = dry_gap_tick(&mut s, &w, m).await;
+            let orders: Vec<_> = events
+                .iter()
+                .filter(|e| e.contains("WOULD PLACE"))
+                .collect();
+            assert_eq!(
+                orders.len(),
+                1,
+                "sell first, no speculative buys: {events:?}"
+            );
+            assert!(
+                orders[0].contains(&format!(
+                    "POST-ONLY sell XBTUSD vol={expected_qty:.8} px=85000.1 [deposit-sell:XBTUSD]"
+                )),
+                "{events:?}"
+            );
+            assert!((w.btc - expected_qty) * m.btc >= target);
+            assert!(s.deposit_pending && s.btc_deposit_pending);
+
+            // A resting funding sale must block both duplication and top-ups,
+            // including after a restart. No sell proceeds exist yet.
+            s.pending_orders.push(paper::PendingOrder {
+                txid: "FUND".into(),
+                pair: "XBTUSD".into(),
+                side: -1,
+                placed_at: 1000,
+                book: Some(Purpose::DepositSell.tag("XBTUSD")),
+                qty: expected_qty,
+            });
+            s = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert!(!dry_gap_tick(&mut s, &w, m)
+                .await
+                .iter()
+                .any(|e| e.contains("WOULD PLACE")));
+            assert!(s.deposit_pending && s.btc_deposit_pending);
+
+            // Partial fill followed by cancellation: retry only the remaining
+            // excess using the new wallet, not the original deposited amount.
+            let order = s.pending_orders.remove(0);
+            let half = expected_qty / 2.0;
+            let cost = half * (m.btc + 0.1);
+            settle_one(
+                &mut s,
+                &order,
+                ledger::Execution {
+                    vol_exec: half,
+                    cost,
+                    fee: cost * 0.004,
+                    at: Some(1000),
+                },
+                1000,
+                &mut Vec::new(),
+            );
+            w.btc -= half;
+            w.usd += cost * 0.996;
+            let retry = dry_gap_tick(&mut s, &w, m).await;
+            assert_eq!(
+                retry.iter().filter(|e| e.contains("WOULD PLACE")).count(),
+                1,
+                "{retry:?}"
+            );
+            assert!(
+                retry.iter().any(|e| e.contains("POST-ONLY sell XBTUSD")),
+                "{retry:?}"
+            );
+
+            // Model the rest of the funding fill and the next fresh wallet.
+            w.btc -= half;
+            w.usd += cost * 0.996;
+            let buys = dry_gap_tick(&mut s, &w, m).await;
+            assert!(
+                !s.btc_deposit_pending,
+                "funding permission retires at target/dust"
+            );
+            assert!(s.deposit_pending, "proceeds still fund underweight gaps");
+            let orders: Vec<_> = buys.iter().filter(|e| e.contains("WOULD PLACE")).collect();
+            assert!(!orders.is_empty(), "proceeds must actually buy: {buys:?}");
+            assert!(
+                orders
+                    .iter()
+                    .all(|e| e.contains("POST-ONLY buy") && !e.contains("ETHUSD")),
+                "overweight ETH must not sell: {buys:?}"
+            );
+
+            // With no spendable proceeds left the event completes. Future BTC
+            // drift must not re-arm the sale, nor trade with no deposit event.
+            w.usd = 0.0;
+            dry_gap_tick(&mut s, &w, m).await;
+            assert!(!s.deposit_pending);
+            w.btc *= 2.0;
+            assert!(!dry_gap_tick(&mut s, &w, m)
+                .await
+                .iter()
+                .any(|e| e.contains("WOULD PLACE")));
+        }
+    }
+
+    #[tokio::test]
+    async fn btc_underweight_core_and_subminimum_excess_clear_without_orders() {
+        let m = marks();
+        for (bull, btc_usd) in [(true, 100.0), (false, 220.0), (true, 440.25), (true, 441.0)] {
+            let w = alloc::Wallet {
+                btc: btc_usd / m.btc,
+                eth: (1000.0 - btc_usd) / m.eth,
+                ..alloc::Wallet::default()
+            };
+            let mut s = applied_state(bull);
+            apply_ledger_entry(&mut s, "LBTC", 100, "deposit", "XBT", 0.00001, 0.0, m);
+            let events = dry_gap_tick(&mut s, &w, m).await;
+            assert!(
+                !events.iter().any(|e| e.contains("WOULD PLACE")),
+                "{events:?}"
+            );
+            assert!(!s.deposit_pending && !s.btc_deposit_pending);
+        }
+    }
+
+    #[tokio::test]
+    async fn btc_funding_never_crosses_the_core_when_the_ask_falls_below_the_mark() {
+        let m = marks();
+        let w = alloc::Wallet {
+            btc: 600.0 / m.btc,
+            eth: 400.0 / m.eth,
+            ..alloc::Wallet::default()
+        };
+        let mut s = applied_state(false);
+        apply_ledger_entry(&mut s, "LBTC", 100, "deposit", "BTC", 0.001, 0.0, m);
+        let mut events = Vec::new();
+        deposit_top_up_pair(
+            &mut s,
+            Mode::LiveDry,
+            None,
+            &w,
+            m,
+            alloc::Touch {
+                bid: 79_999.9,
+                ask: 80_000.0,
+            },
+            "XBTUSD",
+            false,
+            alloc::Policy::LIVE,
+            &mut 0.0,
+            1000,
+            &mut events,
+        )
+        .await;
+        // $380 of excess at the $85k valuation is 0.00447058 BTC, not
+        // $380 / the newer $80k ask (0.00475 BTC, which would sell the core).
+        assert!(
+            events
+                .iter()
+                .any(|e| e.contains("POST-ONLY sell XBTUSD vol=0.00447058 px=80000.0")),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn btc_funding_waits_for_prices_and_respects_frozen_gate() {
+        let mut s = applied_state(true);
+        let w = alloc::Wallet {
+            btc: 0.01,
+            ..alloc::Wallet::default()
+        };
+        apply_ledger_entry(&mut s, "LBTC", 100, "deposit", "BTC", 0.001, 0.0, marks());
+        for (m, policy) in [
+            (alloc::Marks::default(), alloc::Policy::LIVE),
+            (marks(), alloc::Policy::FROZEN),
+        ] {
+            let mut events = Vec::new();
+            assert!(
+                deposit_top_up_pair(
+                    &mut s,
+                    Mode::LiveDry,
+                    None,
+                    &w,
+                    m,
+                    touch_at(m.btc),
+                    "XBTUSD",
+                    true,
+                    policy,
+                    &mut 0.0,
+                    1000,
+                    &mut events
+                )
+                .await
+            );
+            maybe_clear_deposit_pending(&mut s, &w, false, &mut events);
+            assert!(s.deposit_pending && s.btc_deposit_pending);
+            assert!(!events.iter().any(|e| e.contains("WOULD PLACE")));
+        }
+    }
+
+    #[tokio::test]
+    async fn usd_like_deposits_never_authorize_a_btc_sale() {
+        for asset in ["ZUSD", "USDC", "USDT"] {
+            let mut s = applied_state(true);
+            let m = marks();
+            apply_ledger_entry(&mut s, "LCASH", 100, "deposit", asset, 50.0, 0.0, m);
+            assert!(s.deposit_pending && !s.btc_deposit_pending);
+            let w = alloc::Wallet {
+                usd: 50.0,
+                btc: 0.01,
+                ..alloc::Wallet::default()
+            };
+            let events = dry_gap_tick(&mut s, &w, m).await;
+            let orders: Vec<_> = events
+                .iter()
+                .filter(|e| e.contains("WOULD PLACE"))
+                .collect();
+            assert!(!orders.is_empty());
+            assert!(
+                orders
+                    .iter()
+                    .all(|e| e.contains("POST-ONLY buy") && !e.contains("XBTUSD")),
+                "{events:?}"
+            );
+        }
     }
 
     #[test]

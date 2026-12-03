@@ -26,10 +26,9 @@
 //! 1. its own regime flipping (`gap_step`, below),
 //! 2. the one-time move onto this policy (`State::policy_version`),
 //! 3. a deposit being invested (`State::deposit_pending`, `main.rs`'s
-//!    `deposit_top_up_pair` — a BUY-ONLY reuse of `gap_step` on pairs whose
-//!    regime is already applied, so fresh cash flows into whatever it made
-//!    underweight without ever selling a pair drift alone would leave
-//!    untouched),
+//!    `deposit_top_up_pair` — buy-only top-ups, preceded for a BTC deposit
+//!    by selling only BTC's excess over its effective target; no other
+//!    coin is sold to fund a deposit),
 //! 4. the operator's explicit `rebalance` command.
 //!
 //! All four size the SAME way: the gap, in dollars, between what a coin is
@@ -867,8 +866,8 @@ mod tests {
             GapStep::Order(r) => {
                 let spend = r.qty * r.price;
                 assert!(
-                    spend <= w.usd_available() * FEE_RESERVE + 1e-9,
-                    "spend {spend} must respect the {FEE_RESERVE} reserve"
+                    spend <= 990.0 + 1e-9,
+                    "spend {spend} must leave at least $10 of the $1,000 free cash"
                 );
                 assert!(
                     spend < w.usd_available(),

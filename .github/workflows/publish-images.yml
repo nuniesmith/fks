@@ -2,11 +2,11 @@ name: Build and push images
 
 # Prebuilds every FKS service image and pushes it to GHCR, so the oryx host
 # only ever *pulls* — no more compiling 20 images over SSH (the crypto-bot
-# pattern). The fks-deploy workflow pulls these tags on every deploy.
+# pattern). MANUAL DISPATCH ONLY (2026-12-02, operator's call): merging to
+# main publishes nothing — the operator runs this workflow from the Actions
+# tab when they want new images available to deploy on oryx.
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

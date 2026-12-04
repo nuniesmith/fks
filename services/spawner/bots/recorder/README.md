@@ -97,6 +97,101 @@ One quiet stream is never a gap: `forceOrder` prints only when liquidations
 happen and can be silent for hours. Its silence is logged (after 10 minutes,
 then hourly) and visible in `/status`.
 
+## Continuity: shipping chunks to the lake
+
+The operator's direction: **the VPS ring is a buffer, oryx's lake is the
+archive** — "sync back to oryx and keep the node lean". Two tools ship the
+chunks across and merge them into the lake; both are inert until invoked and
+run *outside* the recorder process (`python -m recorder.shipper` on the VPS
+beside the recorder, `python -m recorder.importer` on oryx beside the lake).
+Neither is wired into any compose file yet — that is deploy-time work (the
+VPS bootstrap and compose live in `fks-state`), noted again at the end.
+
+The protocol, in one line: the shipper uploads closed chunks to a staging
+dir on oryx; the importer validates each against its meta, merges it into
+the lake day file, and writes a `<name>.ack` back into staging; the
+shipper's next pass collects that ack and touches the local `<chunk>.ack`,
+which hands the chunk to the Stage 1 pruner for retention. Nobody deletes a
+local chunk but the pruner, and nothing is acked that is not in the lake.
+
+### `recorder.shipper` (on the VPS)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SHIP_TARGET` | required | `[user@]host` the chunks ship to (rsync over ssh) |
+| `SHIP_SSH_KEY` | unset | private-key path, passed to `ssh -i`; a path only, never key material |
+| `SHIP_STAGING_DIR` | `/srv/fks-staging` | the staging dir on the target host |
+| `SHIP_MIN_AGE_SECONDS` | `60` | select chunks closed at least this long ago (by mtime) |
+| `SHIP_INTERVAL_SECONDS` | `300` | loop cadence (`--loop`) |
+| `SHIP_COMMAND_TIMEOUT_SECONDS` | `120` | per-command timeout; an unreachable oryx must not hang the pass |
+| `DATA_DIR` | `/data` | the ring, as the recorder uses it |
+
+One pass: select unshipped chunks old enough and holding their
+`.meta.json`; rsync each chunk + meta to the staging dir under the flat
+staged name below; then list the staging dir for acks — each ack found is
+touched onto its local chunk and removed from staging. A failed upload or
+an unreachable oryx is a normal condition (the node buffers): it is logged,
+the pass ends, and the next pass retries everything still unshipped. One
+pass:
+
+```bash
+python -m recorder.shipper        # exit 0 on a clean pass, 1 if anything failed (cron-alertable)
+python -m recorder.shipper --loop # a pass every SHIP_INTERVAL_SECONDS, exit code always 0
+```
+
+### `recorder.importer` (on oryx)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IMPORT_STAGING_DIR` | `/srv/fks-staging` | the staging dir to watch |
+| `IMPORT_LAKE_DIR` | required | the lake tree holding `<SYMBOL>/<stream>/…` (e.g. `/srv/fks-lake/raw/binance/usdm/btc`); one importer per recorder instance's tree, mirroring the ring that ships to it |
+| `IMPORT_MIN_AGE_SECONDS` | `30` | skip a pair whose newest file is younger — the upload may still be in flight |
+| `IMPORT_INTERVAL_SECONDS` | `60` | loop cadence (`--loop`) |
+
+One pass, per staged chunk + meta pair: skip it while too young; validate
+the chunk bytes' sha256 and line count against the meta — on a mismatch the
+pair moves to `<staging>/quarantine/` with an error logged and **no ack**;
+otherwise merge it into the lake day file
+`<lake_dir>/<SYMBOL>/<stream>/<day>.jsonl[.gz]` — exactly the day writer's
+layout, existing lines + chunk lines stable-sorted by `recv_ts_ms` with
+byte-identical duplicates collapsed — written to a temp file, fsynced, and
+atomically renamed, so a reader never sees a half-merged day file; only
+then write the empty `<name>.ack` into staging and delete the staged
+copies. Re-importing the same chunk is safe: the merge runs again, the
+verbatim duplicates collapse, and the ack is rewritten.
+
+The dedup limit, honestly: an event dual-recorded by both hosts carries two
+different `recv_ts_ms` values (each host's receive clock), so both lines
+survive the merge — this stage measures and logs the verbatim overlap, and
+the `_gaps/` ledgers on both hosts remain the reconciliation record.
+
+### Staging layout
+
+The staging dir is flat; each staged name encodes its ring path
+(`<SYMBOL>/<stream>/<day>/<HHMM>.jsonl.gz`), so no directory tree is
+recreated over ssh:
+
+```
+/srv/fks-staging/
+  BTCUSDT__bookTicker__2026-12-03__1200.jsonl.gz        a staged chunk
+  BTCUSDT__bookTicker__2026-12-03__1200.jsonl.gz.meta.json
+  BTCUSDT__bookTicker__2026-12-03__1200.jsonl.gz.ack    "this one is in the lake"
+  BTCUSDT__markPrice__2026-12-03__1205.jsonl.gz …
+  quarantine/                                           pairs that failed validation
+```
+
+### Deploy-time wiring (not done here)
+
+- VPS: the recorder (chunked mode) plus `python -m recorder.shipper --loop`
+  as a second small service — same image, a different command; the compose
+  snippet and the ssh key provisioning belong to `fks-state`, which is
+  where the VPS bootstrap lives.
+- oryx: `python -m recorder.importer --loop`, one per lake tree, alongside
+  the running recorders; staging under `/srv/fks-staging`.
+- The ack → pruner chain means the ring self-cleans once the pipeline is
+  flowing; `/healthz`'s `unshipped_chunks` and the shipper's pass logs are
+  the backlog's visibility until then.
+
 ## `:9091`
 
 - `/health`: 200 while the heartbeat is under 60 s old, else 503.

@@ -33,7 +33,7 @@ The spawner sets these from a recorder template's form (EDGE_FACTORY_PLAN
                          first (comma-separated folder names; default
                          bookTicker,markPrice,forceOrder,snapshots)
   DATA_DIR               where files go (default /data)
-  RECORDER_PORT          the /health, /metrics, /status port (default 9091)
+  RECORDER_PORT          the /health, /metrics, /status, /healthz port (default 9091)
   FKS_BOT_ID             set by the spawner; names this instance in logs
   HTTPS_PROXY            optional egress proxy
 """

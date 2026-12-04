@@ -27,6 +27,7 @@ rule_files:
   - ../alerts/edge-factory.yml
   - ../alerts/recorder-alerts.yml
   - ../alerts/edge-ladder.yml
+  - ../alerts/continuity-node.yml
 
 evaluation_interval: 1m
 
@@ -1226,3 +1227,116 @@ tests:
               summary: "A bot was spawned without its webhook: channel futures doesn't exist"
               description: "The bot runs, but whatever it sends to that channel goes nowhere (for a signal runner: every signal).\n"
               runbook: "Settings -> Notifications: add the channel (or fix the name in the bot's config), then respawn the bot.\n"
+
+  # ===========================================================================
+  # continuity-node.yml — the Phase 1 continuity VPS node
+  # ===========================================================================
+
+  - interval: 1m
+    name: ContinuityNodeDown fires for a dead continuity node
+    input_series:
+      - series: 'up{job="fks-recorder-vps",instance="vps-recorder:9091",service="fks-recorder-vps",component="continuity"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ContinuityNodeDown
+        exp_alerts: [] # `for: 2m` not yet satisfied
+      - eval_time: 5m
+        alertname: ContinuityNodeDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: recorder
+              job: fks-recorder-vps
+              instance: vps-recorder:9091
+              service: fks-recorder-vps
+            exp_annotations:
+              summary: "Continuity node vps-recorder:9091 is DOWN"
+              description: "The continuity VPS recorder has been unreachable at its :9091/metrics endpoint for over 2 minutes. While it is down, an oryx outage records nothing: the ring's market-wide liquidations and 1 s mark price cannot be fetched after the fact. Tailscale first (the node is reached over the tailnet, not the public internet), then the host.\n"
+              runbook: "1) tailscale ping the node's MagicDNS name from oryx.\n2) If reachable, ssh in: docker ps, docker logs fks-bot-recorder.\n3) If the host is down, the Linode console is the way back in.\n   Restarting the recorder never deletes its data.\n"
+
+  - interval: 1m
+    name: ContinuityStreamStaleFast fires for stale bookTicker, never for silent forceOrder
+    input_series:
+      - series: 'fks_recorder_last_message_age_seconds{job="fks-recorder-vps",instance="vps-recorder:9091",symbol="BTCUSDT",stream="bookTicker"}'
+        values: "30x10"
+      # A liquidation feed silent for two hours is a quiet market, not a
+      # fault: the fast rule must leave it alone (the exemption /healthz uses).
+      - series: 'fks_recorder_last_message_age_seconds{job="fks-recorder-vps",instance="vps-recorder:9091",symbol="ALL",stream="forceOrder@arr"}'
+        values: "7200x10"
+    alert_rule_test:
+      # `for: 1m`, true since t=0: at exactly 1m it is already firing, so the
+      # not-yet case is evaluated at t=0.
+      - eval_time: 0m
+        alertname: ContinuityStreamStaleFast
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ContinuityStreamStaleFast
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: recorder
+              job: fks-recorder-vps
+              instance: vps-recorder:9091
+              symbol: BTCUSDT
+              stream: bookTicker
+            exp_annotations:
+              summary: "Continuity node: BTCUSDT bookTicker past the 15s SLA"
+              description: "BTCUSDT bookTicker on the continuity VPS recorder has delivered nothing for 30s, past the 15 s freshness SLA its /healthz verdict enforces. The same condition fails /healthz (503); this alert is what pages.\n"
+
+  - interval: 1m
+    name: ContinuityStreamStaleSlow fires for klines-type streams on their own SLA
+    input_series:
+      - series: 'fks_recorder_last_message_age_seconds{job="fks-recorder-vps",instance="vps-recorder:9091",symbol="BTCUSDT",stream="kline_1m"}'
+        values: "120x10"
+    alert_rule_test:
+      # 120 s is already past the 90 s SLA, but the rule waits 3m before
+      # firing, so nothing yet at 1m…
+      - eval_time: 1m
+        alertname: ContinuityStreamStaleSlow
+        exp_alerts: []
+      # …and at 5m it fires — while the FAST rule (15 s SLA) must NOT claim a
+      # klines-type stream that is legitimately on the slow cadence.
+      - eval_time: 5m
+        alertname: ContinuityStreamStaleSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: recorder
+              job: fks-recorder-vps
+              instance: vps-recorder:9091
+              symbol: BTCUSDT
+              stream: kline_1m
+            exp_annotations:
+              summary: "Continuity node: BTCUSDT kline_1m past the 90s SLA"
+              description: "BTCUSDT kline_1m on the continuity VPS recorder has delivered nothing for 2m 0s, past the 90 s freshness SLA its /healthz verdict enforces for streams without a once-a-second cadence.\n"
+      - eval_time: 5m
+        alertname: ContinuityStreamStaleFast
+        exp_alerts: []
+
+  - interval: 1m
+    name: ContinuityRingPressure fires only past the ship watermark
+    input_series:
+      - series: 'fks_recorder_ring_utilization_pct{job="fks-recorder-vps",instance="vps-recorder:9091"}'
+        values: "84x4 86x10" # under the watermark for 4m, then over it
+    alert_rule_test:
+      # 84 < 85: under the ship watermark, the pruner is keeping pace.
+      - eval_time: 3m
+        alertname: ContinuityRingPressure
+        exp_alerts: []
+      # Over the watermark since ~4m, `for: 5m` satisfied at ~9m.
+      - eval_time: 8m
+        alertname: ContinuityRingPressure
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ContinuityRingPressure
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: recorder
+              job: fks-recorder-vps
+              instance: vps-recorder:9091
+            exp_annotations:
+              summary: "Continuity node ring at 86% of disk"
+              description: "The continuity node's data-dir filesystem has been at or above the ship watermark (RECORDER_CHUNK_SHIP_DISK_PCT) for 5 minutes. The pruner is purging shipped chunks to keep headroom; unshipped chunks beyond that get SHED — deleted, data lost. Check /healthz's ring section (unshipped_chunks, oldest_unshipped_age_s) and get the ship path running, or size the ring down.\n"
+              runbook: "1) curl the node's :9091/healthz — the ring section shows the\n   unshipped backlog and the pruner's last result.\n2) If unshipped_chunks is growing, the ship path is not running:\n   that is Stage 3's job (PHASE1-PLAN Step 5).\n3) Sustained pressure at a healthy ship rate means the ring is\n   sized wrong for the profile: lower\n   RECORDER_CHUNK_SHED_DISK_PCT's headroom or enlarge the volume.\n"

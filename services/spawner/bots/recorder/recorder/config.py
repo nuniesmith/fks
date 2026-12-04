@@ -17,6 +17,21 @@ The spawner sets these from a recorder template's form (EDGE_FACTORY_PLAN
   RECORDER_BACKFILL_OI   1 = also backfill open interest from Binance Vision
                          daily metrics files, as the btc recorder did when its
                          REST access was geo-blocked (default 0)
+  RECORDER_CHUNK_SECONDS 0 = the day-file layout (default, today's behaviour);
+                         N >= 60 = chunked mode: close an immutable gzip chunk
+                         every N seconds under
+                         <SYMBOL>/<stream>/<YYYY-MM-DD>/<HHMM>.jsonl.gz, with a
+                         .meta.json beside each chunk and a pruner that frees
+                         shipped/acked chunks under disk pressure (chunks.py)
+  RECORDER_CHUNK_ACK_RETENTION_SECONDS  purge a shipped chunk this long after
+                         its .ack appeared (default 7200)
+  RECORDER_CHUNK_SHIP_DISK_PCT         data-dir filesystem percent used at
+                         which every shipped chunk is purged at once (85)
+  RECORDER_CHUNK_SHED_DISK_PCT         percent used at which the oldest
+                         unshipped chunks are shed as well (90)
+  RECORDER_CHUNK_SHED_ORDER            which streams' unshipped chunks go
+                         first (comma-separated folder names; default
+                         bookTicker,markPrice,forceOrder,snapshots)
   DATA_DIR               where files go (default /data)
   RECORDER_PORT          the /health, /metrics, /status port (default 9091)
   FKS_BOT_ID             set by the spawner; names this instance in logs
@@ -104,6 +119,11 @@ class Config:
     rest: tuple[str, ...]
     rest_seconds: int
     backfill_oi: bool
+    chunk_seconds: int
+    chunk_ack_retention_seconds: int
+    chunk_ship_disk_pct: int
+    chunk_shed_disk_pct: int
+    chunk_shed_order: tuple[str, ...]
     data_dir: Path
     port: int
     bot_id: str
@@ -148,6 +168,13 @@ def _list(raw: str | None) -> list[str]:
         if part and part not in out:
             out.append(part)
     return out
+
+
+def _int_setting(env: Mapping[str, str], name: str, default: str) -> int:
+    try:
+        return int(env.get(name, default))
+    except ValueError:
+        raise ConfigError(f"{name} must be a whole number") from None
 
 
 def load(env: Mapping[str, str] | None = None) -> Config:
@@ -215,6 +242,38 @@ def load(env: Mapping[str, str] | None = None) -> Config:
     if backfill and venue.vision_metrics is None:
         raise ConfigError(f"RECORDER_BACKFILL_OI isn't available for {venue.name}")
 
+    chunk_seconds = _int_setting(env, "RECORDER_CHUNK_SECONDS", "0")
+    if chunk_seconds != 0 and chunk_seconds < 60:
+        raise ConfigError(
+            "RECORDER_CHUNK_SECONDS must be 0 (day files, today's behaviour) or at least 60 "
+            "(windows under a minute would share a <HHMM> chunk name)"
+        )
+
+    chunk_ack_retention_seconds = _int_setting(
+        env, "RECORDER_CHUNK_ACK_RETENTION_SECONDS", "7200"
+    )
+    if chunk_seconds and chunk_ack_retention_seconds <= 0:
+        raise ConfigError("RECORDER_CHUNK_ACK_RETENTION_SECONDS must be above 0")
+
+    chunk_ship_disk_pct = _int_setting(env, "RECORDER_CHUNK_SHIP_DISK_PCT", "85")
+    chunk_shed_disk_pct = _int_setting(env, "RECORDER_CHUNK_SHED_DISK_PCT", "90")
+    for name, pct in (
+        ("RECORDER_CHUNK_SHIP_DISK_PCT", chunk_ship_disk_pct),
+        ("RECORDER_CHUNK_SHED_DISK_PCT", chunk_shed_disk_pct),
+    ):
+        if chunk_seconds and not 1 <= pct <= 99:
+            raise ConfigError(f"{name} must be a percentage between 1 and 99")
+    if chunk_seconds and chunk_shed_disk_pct <= chunk_ship_disk_pct:
+        raise ConfigError(
+            "RECORDER_CHUNK_SHED_DISK_PCT must be above RECORDER_CHUNK_SHIP_DISK_PCT: "
+            "shedding unshipped data is the last resort, after the shipped chunks are freed"
+        )
+
+    chunk_shed_order = tuple(
+        _list(env.get("RECORDER_CHUNK_SHED_ORDER"))
+        or ["bookTicker", "markPrice", "forceOrder", "snapshots"]
+    )
+
     try:
         port = int(env.get("RECORDER_PORT", "9091"))
     except ValueError:
@@ -230,6 +289,11 @@ def load(env: Mapping[str, str] | None = None) -> Config:
         rest=tuple(rest),
         rest_seconds=rest_seconds,
         backfill_oi=backfill,
+        chunk_seconds=chunk_seconds,
+        chunk_ack_retention_seconds=chunk_ack_retention_seconds,
+        chunk_ship_disk_pct=chunk_ship_disk_pct,
+        chunk_shed_disk_pct=chunk_shed_disk_pct,
+        chunk_shed_order=chunk_shed_order,
         data_dir=Path(env.get("DATA_DIR", "/data")),
         port=port,
         bot_id=env.get("FKS_BOT_ID", "local"),

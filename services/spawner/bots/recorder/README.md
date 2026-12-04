@@ -22,6 +22,11 @@ two Binance traps below.
 | `RECORDER_REST` | both (none without symbols) | `openInterest`, `premiumIndex` |
 | `RECORDER_REST_SECONDS` | `300` | between REST snapshots, at least 60 |
 | `RECORDER_BACKFILL_OI` | `0` | `1` also backfills open interest from Binance Vision daily metrics, as the btc recorder did while its REST access was geo-blocked |
+| `RECORDER_CHUNK_SECONDS` | `0` | `0` keeps the day-file layout below; `N` ≥ 60 switches to **chunked mode**: an immutable gzip chunk closed every `N` seconds (the continuity plan targets 300), each with a `.meta.json`, plus the pruner |
+| `RECORDER_CHUNK_ACK_RETENTION_SECONDS` | `7200` | chunked mode: purge a shipped chunk this long after its `.ack` appeared (the plan's 2 h) |
+| `RECORDER_CHUNK_SHIP_DISK_PCT` | `85` | chunked mode: data-dir filesystem percent used at which every shipped chunk is purged at once |
+| `RECORDER_CHUNK_SHED_DISK_PCT` | `90` | chunked mode: percent used at which the oldest *unshipped* chunks are shed as well, until back under |
+| `RECORDER_CHUNK_SHED_ORDER` | `bookTicker,markPrice,forceOrder,snapshots` | chunked mode: which streams' unshipped chunks shed first (stream folder names; unlisted streams go last) |
 | `DATA_DIR` | `/data` | where the files go |
 | `RECORDER_PORT` | `9091` | `/health`, `/metrics`, `/status` |
 | `FKS_BOT_ID` | `local` | set by the spawner |
@@ -43,6 +48,39 @@ which one, before it opens a connection.
 The btc recorder's layout is the same minus the `<SYMBOL>/` level, so its
 history copies in by moving `forceOrder/`, `bookTicker/`, `markPrice/` and
 `snapshots/` under `BTCUSDT/`.
+
+### Chunked mode (`RECORDER_CHUNK_SECONDS`)
+
+Instead of an open day file per stream, each stream writes immutable chunks:
+
+| Path | Holds |
+|---|---|
+| `<SYMBOL>/<stream>/<YYYY-MM-DD>/<HHMM>.jsonl.gz` | the chunk's lines, same gzip compression and `{"recv_ts_ms", "stream", "data"}` envelope as the day layout — a later stage can splice them into the lake with no re-parsing |
+| `<…>/<HHMM>.jsonl.gz.meta.json` | `{stream, symbol, exchange_ts_min/max, recv_ts_min/max, row_count, sha256, gap_seconds_in_chunk}` written when the chunk closes; `sha256` is the digest of the chunk file's bytes, `exchange_ts_*` is the venue's own event time (`E`, or `time`) or null when the payload has none, and `gap_seconds_in_chunk` is the stream's connection-group gap ledger time overlapping the window, best-effort at close time (the `_gaps/` ledger stays the authoritative record) |
+| `<…>/<HHMM>.jsonl.gz.ack` | written by the later **ship stage** (never by the recorder) once the chunk has landed in the lake; its presence is the whole shipped state — there is no database or state file |
+
+`<HHMM>` is the chunk's start in UTC, aligned to whole `RECORDER_CHUNK_SECONDS`
+since the epoch, so windows never overlap; if a previous run already closed the
+chunk a restart's window lands on, the new file gets a `-1`, `-2`, … suffix
+rather than overwriting an immutable chunk. Every chunk is written to a `.tmp`
+file, fsynced, then atomically renamed — a partial chunk is never visible under
+its final name. A window in which nothing arrived still closes as an empty
+chunk (`row_count: 0`), so the ring's coverage stays contiguous; windows before
+the first message or during downtime are not invented (the gap ledger owns
+those). The OI backfill keeps writing its historical day files in either mode.
+
+While recording, the same process also prunes the ring:
+
+1. a shipped chunk is purged (chunk + `.meta.json` + `.ack`) once its `.ack` is
+   older than `RECORDER_CHUNK_ACK_RETENTION_SECONDS`;
+2. at `RECORDER_CHUNK_SHIP_DISK_PCT` percent used on the data dir's
+   filesystem, every shipped chunk is purged immediately;
+3. at `RECORDER_CHUNK_SHED_DISK_PCT`, the oldest unshipped chunks are shed as
+   well — `RECORDER_CHUNK_SHED_ORDER` streams first (bookTicker, the L2
+   firehose, before the slower and historical streams) — until back under the
+   watermark or nothing unshipped is left.
+
+`_gaps/` and `_state/` behave identically in both modes.
 
 ### The gap ledger
 

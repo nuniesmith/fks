@@ -28,6 +28,11 @@ Files, under DATA_DIR:
                                        data is never mistaken for a quiet
                                        market
   _state/status.json                   the heartbeat /status serves
+
+With RECORDER_CHUNK_SECONDS set (chunks.py) the stream and snapshot files
+become immutable gzip chunks instead, <SYMBOL>/<stream>/<YYYY-MM-DD>/<HHMM>
+.jsonl.gz with a .meta.json beside each and a pruner that frees shipped
+chunks; the default (0) is the day-file layout above, unchanged.
 """
 
 from __future__ import annotations
@@ -44,7 +49,9 @@ import signal
 import threading
 import time
 import zipfile
+from collections import deque
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -52,6 +59,14 @@ import aiohttp
 import websocket
 import websocket._handshake as _ws_handshake
 
+from .chunks import (
+    ChunkWriter,
+    Pruner,
+    chunk_rotator,
+    exchange_ts_of,
+    prune_task,
+    utc_day,
+)
 from .config import Config, stream_dir, stream_identity
 
 log = logging.getLogger("recorder")
@@ -99,10 +114,6 @@ HEALTHY_SECONDS = 60.0
 
 def now_ms() -> int:
     return int(time.time() * 1000)
-
-
-def utc_day(ts_ms: int) -> str:
-    return datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
 def apply_handshake_patch() -> None:
@@ -153,7 +164,9 @@ class DayWriter:
         self.fh = open(self.path, "a", encoding="utf-8")
         log.info("opened %s", self.path)
 
-    def write(self, line: str, ts_ms: int, file_day: str | None = None) -> None:
+    def write(self, line: str, ts_ms: int, file_day: str | None = None, exchange_ts_ms: int | None = None) -> None:
+        # exchange_ts_ms is the chunked mode's meta input; the day layout has
+        # no per-line meta, so DayWriter ignores it.
         self.lines_written += 1
         self.bytes_written += len(line) + 1
         if file_day is not None and file_day != utc_day(ts_ms):
@@ -289,6 +302,10 @@ class GapLedger:
         self.dir = data_dir / "_gaps"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.status = status
+        # The last recorded gaps per group, for the chunked writer's
+        # gap_seconds_in_chunk: a bounded window is enough, chunks only ever
+        # ask about the last few minutes.
+        self.recent: dict[str, deque[tuple[int, int]]] = {}
 
     def record(self, group: str, start_ms: int, end_ms: int, reason: str) -> None:
         if end_ms <= start_ms:
@@ -299,6 +316,7 @@ class GapLedger:
         )
         with open(self.dir / f"{utc_day(start_ms)}.jsonl", "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
+        self.recent.setdefault(group, deque(maxlen=256)).append((start_ms, end_ms))
         if group in self.status.groups:
             self.status.groups[group]["gap_ms_total"] += end_ms - start_ms
             self.status.mark_dirty()
@@ -419,7 +437,7 @@ class GroupState:
 
 async def drain_task(
     bridge: StreamBridge,
-    writers: dict[str, DayWriter],
+    writers: dict[str, DayWriter | ChunkWriter],
     status: Status,
     gaps: GapLedger,
     group_state: GroupState,
@@ -485,7 +503,7 @@ async def drain_task(
                     {"recv_ts_ms": recv_ms, "stream": stream, "data": data},
                     separators=(",", ":"),
                 )
-                writer.write(line, recv_ms)
+                writer.write(line, recv_ms, exchange_ts_ms=exchange_ts_of(data))
                 state = status.streams[stream]
                 state["count"] += 1
                 state["bytes"] += len(line) + 1
@@ -530,7 +548,7 @@ async def drain_task(
 async def rest_task(
     cfg: Config,
     session: aiohttp.ClientSession,
-    writers: dict[str, DayWriter],
+    writers: dict[str, DayWriter | ChunkWriter],
     status: Status,
     stop: asyncio.Event,
 ) -> None:
@@ -554,7 +572,7 @@ async def rest_task(
                     {"recv_ts_ms": recv_ms, "stream": "rest:snapshots", "data": data},
                     separators=(",", ":"),
                 )
-                writers[symbol].write(line, recv_ms)
+                writers[symbol].write(line, recv_ms, exchange_ts_ms=exchange_ts_of(data))
                 state["count"] += 1
                 state["last_poll_ts_ms"] = recv_ms
                 state["last_error"] = None
@@ -572,7 +590,7 @@ async def rest_task(
 
 
 async def backfill_day(
-    cfg: Config, session: aiohttp.ClientSession, writer: DayWriter, symbol: str, day: str
+    cfg: Config, session: aiohttp.ClientSession, writer: DayWriter | ChunkWriter, symbol: str, day: str
 ) -> int:
     """One day's Binance Vision metrics rows (5-minute open interest and
     more), appended to that day's snapshots file."""
@@ -601,7 +619,7 @@ async def backfill_day(
 async def backfill_task(
     cfg: Config,
     session: aiohttp.ClientSession,
-    writers: dict[str, DayWriter],
+    writers: dict[str, DayWriter | ChunkWriter],
     status: Status,
     stop: asyncio.Event,
 ) -> None:
@@ -644,7 +662,7 @@ async def backfill_task(
             pass
 
 
-async def flush_loop(writers: list[DayWriter], stop: asyncio.Event) -> None:
+async def flush_loop(writers: list[DayWriter | ChunkWriter], stop: asyncio.Event) -> None:
     while not stop.is_set():
         for w in writers:
             w.flush()
@@ -663,15 +681,28 @@ class Recorder:
         self.status = Status(cfg)
         self.previous_heartbeat_ms = previous_heartbeat_ms(self.status.path)
         self.gaps = GapLedger(cfg.data_dir, self.status)
-        self.stream_writers: dict[str, DayWriter] = {}
+        # Chunked mode (RECORDER_CHUNK_SECONDS) swaps the day writers for
+        # chunk writers, which close an immutable chunk per window and let
+        # the pruner free shipped ones; the ack convention and the pruner
+        # live in chunks.py. Default 0 keeps the day-file behaviour exactly.
+        self.chunked = cfg.chunk_seconds > 0
+        self.stream_writers: dict[str, DayWriter | ChunkWriter] = {}
         for name, state in self.status.streams.items():
             directory = cfg.data_dir / state["symbol"] / stream_dir(state["stream"])
-            self.stream_writers[name] = DayWriter(directory)
-        self.snapshot_writers: dict[str, DayWriter] = (
-            {s: DayWriter(cfg.data_dir / s / "snapshots") for s in cfg.symbols}
+            self.stream_writers[name] = self._make_writer(
+                directory, symbol=state["symbol"], stream=name, group=state["group"]
+            )
+        self.snapshot_writers: dict[str, DayWriter | ChunkWriter] = (
+            {
+                s: self._make_writer(
+                    cfg.data_dir / s / "snapshots", symbol=s, stream="rest:snapshots", group=None
+                )
+                for s in cfg.symbols
+            }
             if cfg.rest or cfg.backfill_oi
             else {}
         )
+        self.pruner: Pruner | None = Pruner(cfg) if self.chunked else None
         # The gap each group is in until its first connect: since the
         # previous run's last heartbeat if there was one, else since now.
         start = self.status.started_at_ms
@@ -682,7 +713,40 @@ class Recorder:
             for group in self.status.groups
         }
 
-    def all_writers(self) -> list[DayWriter]:
+    def _make_writer(self, directory: Path, symbol: str, stream: str, group: str | None) -> DayWriter | ChunkWriter:
+        if not self.chunked:
+            return DayWriter(directory)
+        # The gap ledger tracks connection groups; REST snapshots have no
+        # group, so their chunks report no gap time.
+        gap_seconds = partial(self.gap_seconds_in_window, group) if group else None
+        return ChunkWriter(
+            directory,
+            symbol=symbol,
+            stream=stream,
+            chunk_seconds=self.cfg.chunk_seconds,
+            gap_seconds=gap_seconds,
+        )
+
+    def gap_seconds_in_window(self, group: str, start_ms: int, end_ms: int) -> float:
+        """The group's gap ledger time inside [start_ms, end_ms), including a
+        gap still open (whose end the ledger will only learn at the
+        reconnect): the chunk meta records what is known when the chunk
+        closes. The ledger's own lines stay the authoritative record."""
+        if end_ms <= start_ms:
+            return 0.0
+        total_ms = 0
+        for gap_start, gap_end in self.gaps.recent.get(group, ()):
+            lo, hi = max(gap_start, start_ms), min(gap_end, end_ms)
+            if hi > lo:
+                total_ms += hi - lo
+        state = self.group_states.get(group)
+        if state is not None and state.gap_start_ms is not None:
+            lo = max(state.gap_start_ms, start_ms)
+            if end_ms > lo:
+                total_ms += end_ms - lo
+        return round(total_ms / 1000, 3)
+
+    def all_writers(self) -> list[DayWriter | ChunkWriter]:
         return list(self.stream_writers.values()) + list(self.snapshot_writers.values())
 
 
@@ -699,10 +763,12 @@ async def run(cfg: Config, serve=None) -> None:
         except (NotImplementedError, RuntimeError):
             pass
     log.info(
-        "recorder %s starting: %s %s, streams %s, market-wide %s, REST %s every %ss, data %s, proxy %s",
+        "recorder %s starting: %s %s, streams %s, market-wide %s, REST %s every %ss, "
+        "data %s, chunks %s, proxy %s",
         cfg.bot_id, cfg.venue.name, ",".join(cfg.symbols) or "-", ",".join(cfg.streams) or "-",
         ",".join(cfg.market_streams) or "-", ",".join(cfg.rest) or "-", cfg.rest_seconds,
-        cfg.data_dir, "set" if cfg.proxy else "none",
+        cfg.data_dir, f"{cfg.chunk_seconds}s" if cfg.chunk_seconds else "off (day files)",
+        "set" if cfg.proxy else "none",
     )
     bridges = []
     for group, names in cfg.subscriptions().items():
@@ -726,6 +792,9 @@ async def run(cfg: Config, serve=None) -> None:
             tasks.append(asyncio.create_task(backfill_task(cfg, session, rec.snapshot_writers, rec.status, stop), name="oi-backfill"))
         tasks.append(asyncio.create_task(flush_loop(rec.all_writers(), stop), name="flush"))
         tasks.append(asyncio.create_task(rec.status.flusher(stop), name="status"))
+        if rec.chunked:
+            tasks.append(asyncio.create_task(chunk_rotator(rec.all_writers(), stop), name="chunk-rotate"))
+            tasks.append(asyncio.create_task(prune_task(rec.pruner, stop), name="prune"))
         if serve is not None:
             tasks.append(asyncio.create_task(serve(rec, stop), name="http"))
 
